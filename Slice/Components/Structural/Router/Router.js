@@ -67,6 +67,10 @@ export default class Router {
       // Router state
       this._started = false;
       this._autoStartTimeout = null;
+      this._navToken = 0;
+      this._routeChangeWaiters = [];
+      this._lastKnownPath = null;
+      this._lastKnownUrl = null;
 
       // Sistema de caché optimizado
       this.routeContainersCache = new Map();
@@ -84,11 +88,9 @@ export default class Router {
     */
    init() {
       window.addEventListener('popstate', () => {
-         try {
-            this.onRouteChange();
-         } catch (error) {
+         this._handlePopState().catch((error) => {
             slice.logger.error('Router', 'Error in popstate handler', error);
-         }
+         });
       });
 
       this._autoStartTimeout = setTimeout(async () => {
@@ -220,19 +222,43 @@ export default class Router {
     * @param {string|null} [requestedPath]
     * @returns {RouteInfo}
     */
-   _createRouteInfo(route, params = {}, requestedPath = null, locale = undefined) {
-      const path = route ? requestedPath || route.fullPath || route.path : requestedPath || '/404';
+   _splitPathAndSearch(rawPath) {
+      const value = String(rawPath || '');
+      const hashIdx = value.indexOf('#');
+      const withoutHash = hashIdx === -1 ? value : value.slice(0, hashIdx);
+      const qIdx = withoutHash.indexOf('?');
+      if (qIdx === -1) {
+         return { pathname: withoutHash || '/', search: '' };
+      }
+      return {
+         pathname: withoutHash.slice(0, qIdx) || '/',
+         search: withoutHash.slice(qIdx),
+      };
+   }
+
+   _createRouteInfo(route, params = {}, requestedPath = null, locale = undefined, childRoute = null, querySource = undefined) {
+      const hasRequested = typeof requestedPath === 'string' && requestedPath.length > 0;
+      const split = hasRequested ? this._splitPathAndSearch(requestedPath) : { pathname: null, search: '' };
+      const path = route ? split.pathname || route.fullPath || route.path : split.pathname || '/404';
       const where = this._localeAndUrl(path, locale);
+      const url = split.search ? `${where.url}${split.search}` : where.url;
+      const query =
+         querySource !== undefined
+            ? this._parseQueryParams(querySource)
+            : hasRequested
+              ? this._parseQueryParams(requestedPath)
+              : this._parseQueryParams();
+      const activeRoute = childRoute || route;
 
       if (!route) {
          return {
             path,
             component: 'NotFound',
             params: {},
-            query: this._parseQueryParams(),
+            query,
             metadata: {},
             locale: where.locale,
-            url: where.url,
+            url,
          };
       }
 
@@ -240,23 +266,28 @@ export default class Router {
          path,
          component: route.parentRoute ? route.parentRoute.component : route.component,
          params: params,
-         query: this._parseQueryParams(),
-         metadata: route.metadata || {},
+         query,
+         metadata: activeRoute?.metadata || {},
          locale: where.locale,
-         url: where.url,
+         url,
       };
    }
 
    /**
-    * Parsea los query parameters de la URL actual
-    * @returns {Object} Objeto con los query params
-    */
-   /**
-    * Parse query params from current URL.
+    * Parse query params from a target path/search string or the current URL.
+    * @param {string|null} [source]
     * @returns {Object}
     */
-   _parseQueryParams() {
-      const queryString = window.location.search;
+   _parseQueryParams(source = undefined) {
+      let queryString = '';
+      if (typeof source === 'string') {
+         const hashIdx = source.indexOf('#');
+         const clean = hashIdx === -1 ? source : source.slice(0, hashIdx);
+         const qIdx = clean.indexOf('?');
+         queryString = qIdx === -1 ? '' : clean.slice(qIdx);
+      } else {
+         queryString = typeof window !== 'undefined' ? window.location.search || '' : '';
+      }
       if (!queryString) return {};
 
       const params = {};
@@ -436,12 +467,21 @@ export default class Router {
       }
 
       // Obtener información de ruta actual
-      const { route: fromRoute, params: fromParams } = this.matchRoute(currentPath);
-      const from = this._createRouteInfo(fromRoute, fromParams, currentPath);
+      const currentSearch = typeof window !== 'undefined' ? window.location.search || '' : '';
+      const fromMatch = this.matchRoute(currentPath);
+      const from = this._createRouteInfo(
+         fromMatch.route,
+         fromMatch.params,
+         currentPath,
+         undefined,
+         fromMatch.childRoute,
+         currentSearch
+      );
 
-      // Obtener información de ruta destino
-      const { route: toRoute, params: toParams } = this.matchRoute(path);
-      const to = this._createRouteInfo(toRoute, toParams, path, targetLocale);
+      // Obtener información de ruta destino (respetando query string y metadata de ruta hija)
+      const { pathname: targetPathname } = this._splitPathAndSearch(path);
+      const toMatch = this.matchRoute(targetPathname);
+      const to = this._createRouteInfo(toMatch.route, toMatch.params, path, targetLocale, toMatch.childRoute);
 
       // EJECUTAR BEFORE EACH GUARD
       const guardResult = await this._executeBeforeEachGuard(to, from);
@@ -467,6 +507,8 @@ export default class Router {
       } else {
          window.history.pushState({}, path, window.location.origin + to.url);
       }
+      this._lastKnownPath = to.path;
+      this._lastKnownUrl = to.url;
 
       // Without routing the locale is not in the URL: switch it here. With routing,
       // onRouteChange() follows the URL (dictionaries are already loaded).
@@ -474,6 +516,44 @@ export default class Router {
          await translator.setLocale(targetLocale);
       }
 
+      await this._performNavigation(to, from);
+   }
+
+   /**
+    * Handle browser Back/Forward (`popstate`) through the same guard and event
+    * lifecycle as `navigate()`, preventing unauthorized back-navigation and
+    * keeping `router:beforeChange` / `router:change` / `afterEach` in sync.
+    * @returns {Promise<void>}
+    */
+   async _handlePopState() {
+      const targetPath = this.path;
+      const targetSearch = typeof window !== 'undefined' ? window.location.search || '' : '';
+      const targetFull = targetSearch ? `${targetPath}${targetSearch}` : targetPath;
+      const prevPath = this._lastKnownPath ?? targetPath;
+
+      const fromMatch = this.matchRoute(prevPath);
+      const from = this._createRouteInfo(fromMatch.route, fromMatch.params, prevPath, undefined, fromMatch.childRoute, '');
+
+      const toMatch = this.matchRoute(targetPath);
+      const to = this._createRouteInfo(toMatch.route, toMatch.params, targetFull, undefined, toMatch.childRoute);
+
+      const guardResult = await this._executeBeforeEachGuard(to, from);
+
+      if (guardResult && guardResult.path) {
+         const redirectOptions = { ...(guardResult.options || {}), replace: true };
+         return this._navigateWithGuards(guardResult.path, redirectOptions, [targetPath]);
+      }
+
+      if (guardResult && guardResult.path === false) {
+         slice.logger.logInfo('Router', 'Popstate navigation cancelled by guard');
+         if (this._lastKnownUrl && typeof window !== 'undefined' && window.history?.replaceState) {
+            window.history.replaceState({}, '', window.location.origin + this._lastKnownUrl);
+         }
+         return;
+      }
+
+      this._lastKnownPath = to.path;
+      this._lastKnownUrl = to.url;
       await this._performNavigation(to, from);
    }
 
@@ -509,33 +589,23 @@ export default class Router {
    async onRouteChange() {
       if (this.routeChangeTimeout) {
          clearTimeout(this.routeChangeTimeout);
-         // This call supersedes a still-pending one; resolve the superseded
-         // promise so anything awaiting it doesn't hang — the new call does the
-         // real work.
-         if (this._routeChangeResolve) {
-            this._routeChangeResolve();
-            this._routeChangeResolve = null;
-         }
+         this.routeChangeTimeout = null;
       }
 
-      // Resolve only AFTER the debounced route handling finishes, so a caller
-      // that awaits this (e.g. _performNavigation) sees slice.router.activeRoute
-      // already updated before it emits router:change. (Previously the awaited
-      // promise resolved the instant the timer was scheduled, so router:change
-      // fired ~10ms before activeRoute was set.)
+      // Collect all waiters so concurrent/rapid navigations never clobber or hang
+      // any awaited promise; every waiter resolves once the winning run settles.
       return new Promise((resolve) => {
-         this._routeChangeResolve = resolve;
+         this._routeChangeWaiters.push(resolve);
          this.routeChangeTimeout = setTimeout(async () => {
+            this.routeChangeTimeout = null;
+            const waiters = this._routeChangeWaiters;
+            this._routeChangeWaiters = [];
             try {
                await this._followUrlLocale();
                const path = this.path;
                const routeContainersFlag = await this.renderRoutesComponentsInPage();
 
                if (routeContainersFlag) {
-                  // An App Shell (Route/MultiRoute in the page) owns the view, so
-                  // handleRoute() is skipped. The title still belongs to the
-                  // matched section: apply its metadata, and keep activeMetadata
-                  // so the translator can re-apply it on a locale change.
                   this._applyMatchedMetadata(path);
                   return;
                }
@@ -547,8 +617,9 @@ export default class Router {
             } catch (error) {
                slice.logger.error('Router', `Route change failed for ${window.location.pathname}`, error);
             } finally {
-               this._routeChangeResolve = null;
-               resolve();
+               for (const done of waiters) {
+                  done();
+               }
             }
          }, 10);
       });
@@ -615,6 +686,7 @@ export default class Router {
          slice.logger.logError('Router', `No route matches "${this.path}" and no /404 route is declared`);
          return;
       }
+      const navToken = ++this._navToken;
       // Titles are on by default: without this, a SPA keeps the first page's
       // title while the user navigates. `sliceConfig.router.updateTitles: false`
       // opts out; a `router:change` listener still wins, because this runs
@@ -664,13 +736,17 @@ export default class Router {
             if (existingComponent.update) {
                await existingComponent.update();
             }
+            if (navToken !== this._navToken) return;
             this._swapTargetContent(targetElement, existingComponent);
             await this.renderRoutesInComponent(existingComponent);
+            if (navToken !== this._navToken) return;
          } else {
             const component = await slice.build(componentName, {
                params,
                sliceId: sliceId,
             });
+
+            if (navToken !== this._navToken) return;
 
             // build() returns null whenever the component could not be produced
             // (not registered, a resource fetch failed or was aborted, init()
@@ -687,6 +763,7 @@ export default class Router {
             this._swapTargetContent(targetElement, component);
 
             await this.renderRoutesInComponent(component);
+            if (navToken !== this._navToken) return;
          }
 
          // Invalidar caché después de cambios importantes en el DOM
@@ -705,6 +782,7 @@ export default class Router {
     */
    async loadInitialRoute() {
       const path = this.path;
+      const search = typeof window !== 'undefined' ? window.location.search || '' : '';
       const match = this.matchRoute(path);
       const { route, params } = match;
       if (!route) {
@@ -713,8 +791,8 @@ export default class Router {
       }
 
       // Para la carga inicial, también ejecutar guards
-      const from = this._createRouteInfo(null, {}, null);
-      const to = this._createRouteInfo(route, params, path);
+      const from = this._createRouteInfo(null, {}, null, undefined, null, '');
+      const to = this._createRouteInfo(route, params, search ? `${path}${search}` : path, undefined, match.childRoute);
 
       // EJECUTAR BEFORE EACH GUARD en carga inicial
       const guardResult = await this._executeBeforeEachGuard(to, from);
@@ -729,6 +807,8 @@ export default class Router {
          return;
       }
 
+      this._lastKnownPath = to.path;
+      this._lastKnownUrl = to.url;
       this._emitRouteEvent('router:beforeChange', to, from);
 
       await this.handleRoute(match.childRoute ? { ...match.childRoute, parentRoute: route } : route, params);

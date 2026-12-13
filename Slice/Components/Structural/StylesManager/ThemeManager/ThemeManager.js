@@ -50,20 +50,19 @@ export default class ThemeManager {
     * @returns {Promise<void>}
     */
    async loadThemeCSS(themeName) {
-      let themeContent = localStorage.getItem(`sliceTheme-${themeName}`);
-
-      if (!themeContent) {
-         try {
-            themeContent = await slice.controller.fetchText(themeName, 'theme');
-         } catch (error) {
-            // A theme that fails to fetch must not abort framework init.
-            // applyTheme() is awaited from StylesManager.init(), which runs
-            // inside Slice.js init() — letting this throw leaves the runtime
-            // half-built (no slice.router). An unstyled app is recoverable;
-            // no app at all is not. fetchText already logged the cause.
-            slice.logger.logError('ThemeManager', `Failed to load theme: ${themeName}`, error);
-            return;
-         }
+      // Fetch theme CSS fresh once per session (cached in-memory in `this.themeStyles`).
+      // Never cache raw CSS permanently in localStorage so theme CSS updates always take effect.
+      let themeContent = null;
+      try {
+         themeContent = await slice.controller.fetchText(themeName, 'theme');
+      } catch (error) {
+         // A theme that fails to fetch must not abort framework init.
+         // applyTheme() is awaited from StylesManager.init(), which runs
+         // inside Slice.js init() — letting this throw leaves the runtime
+         // half-built (no slice.router). An unstyled app is recoverable;
+         // no app at all is not. fetchText already logged the cause.
+         slice.logger.logError('ThemeManager', `Failed to load theme: ${themeName}`, error);
+         return;
       }
 
       if (!themeContent) {
@@ -77,16 +76,19 @@ export default class ThemeManager {
    }
 
    /**
-    * Persist a theme in localStorage when enabled.
+    * Persist the selected theme name in localStorage when enabled.
     * @param {string} themeName
-    * @param {string} themeContent
+    * @param {string} [_themeContent]
     * @returns {void}
     */
-   saveThemeLocally(themeName, themeContent) {
+   saveThemeLocally(themeName, _themeContent) {
       if (slice.themeConfig.saveThemeLocally) {
-         localStorage.setItem('sliceTheme', themeName);
-         localStorage.setItem(`sliceTheme-${themeName}`, themeContent);
-         slice.logger.logInfo('ThemeManager', `Theme ${themeName} saved locally`);
+         try {
+            localStorage.setItem('sliceTheme', themeName);
+            slice.logger.logInfo('ThemeManager', `Theme ${themeName} saved locally`);
+         } catch (error) {
+            slice.logger.logWarning('ThemeManager', `Could not persist theme "${themeName}" in localStorage`, error);
+         }
       }
    }
 

@@ -301,53 +301,80 @@ export default class Slice {
       }
 
       // Create instance
+      let componentInstance = null;
+      let registered = false;
       try {
+         // Shallow-clone so stripping reserved build directives never mutates the caller's object.
+         const buildProps = props && typeof props === 'object' ? { ...props } : {};
          let componentIds = {};
-         if (props.id) componentIds.id = props.id;
-         if (props.sliceId) componentIds.sliceId = props.sliceId;
+         if (buildProps.id) componentIds.id = buildProps.id;
+         if (buildProps.sliceId) componentIds.sliceId = buildProps.sliceId;
 
-         delete props.id;
-         delete props.sliceId;
+         delete buildProps.id;
+         delete buildProps.sliceId;
          // `singleton` is a build directive (handled in the public build()
          // wrapper). Strip it here too so it is consistently reserved and never
          // leaks into a component's props on the non-singleton path.
-         delete props.singleton;
+         delete buildProps.singleton;
 
-       const ComponentClass = this.controller.classes.get(componentName);
-       this.logger.logInfo(
-          'Slice',
-          `🔎 Build component: ${componentName} (classType: ${typeof ComponentClass}, isFunction: ${typeof ComponentClass === 'function'})`
-       );
-       const componentInstance = new ComponentClass(props);
+         const ComponentClass = this.controller.classes.get(componentName);
+         this.logger.logInfo(
+            'Slice',
+            `🔎 Build component: ${componentName} (classType: ${typeof ComponentClass}, isFunction: ${typeof ComponentClass === 'function'})`
+         );
+         componentInstance = new ComponentClass(buildProps);
 
          if (componentIds.id && isVisual) componentInstance.id = componentIds.id;
          if (componentIds.sliceId) componentInstance.sliceId = componentIds.sliceId;
 
-          if (!this.controller.verifyComponentIds(componentInstance)) {
-             this.logger.logError('Slice', `Error registering instance ${componentName} ${componentInstance.sliceId}`);
-             return null;
-          }
+         if (!this.controller.verifyComponentIds(componentInstance)) {
+            this.logger.logError('Slice', `Error registering instance ${componentName} ${componentInstance.sliceId}`);
+            return null;
+         }
 
-          // Register before init so the component is visible in activeComponents
-          // during init(). This lets slice.router.navigate() work from inside
-          // init() without the Router creating a duplicate instance (the Router
-          // finds the existing component via getComponent). Calling update()
-          // from init() is safe because installUpdate already wrapped it.
-          this.controller.registerComponent(componentInstance);
+         // Register before init so the component is visible in activeComponents
+         // during init(). This lets slice.router.navigate() work from inside
+         // init() without the Router creating a duplicate instance (the Router
+         // finds the existing component via getComponent). Calling update()
+         // from init() is safe because installUpdate already wrapped it.
+         this.controller.registerComponent(componentInstance);
+         registered = true;
 
-          if (componentInstance.init) await componentInstance.init();
+         if (componentInstance.init) await componentInstance.init();
 
-          if (slice.debuggerConfig.enabled && isVisual) {
-             this.debugger.attachDebugMode(componentInstance);
-          }
+         if (slice.debuggerConfig.enabled && isVisual) {
+            this.debugger.attachDebugMode(componentInstance);
+         }
 
-          if (isVisual) {
-             this.controller.registerComponentsRecursively(componentInstance);
-          }
+         if (isVisual) {
+            this.controller.registerComponentsRecursively(componentInstance);
+         }
 
          this.logger.logInfo('Slice', `Instance ${componentInstance.sliceId} created`);
          return componentInstance;
       } catch (error) {
+         if (registered && componentInstance?.sliceId) {
+            const failedId = componentInstance.sliceId;
+            try {
+               if (isVisual) {
+                  this.controller.destroyByContainer(componentInstance);
+               }
+               if (this.events) {
+                  this.events.cleanupComponent(failedId);
+               }
+               this.translator?.forget?.(componentInstance);
+               this.controller.childrenIndex.delete(failedId);
+               if (componentInstance.parentComponent) {
+                  this.controller.childrenIndex.get(componentInstance.parentComponent.sliceId)?.delete(failedId);
+               }
+               this.controller.activeComponents.delete(failedId);
+               if (componentInstance.isConnected && typeof componentInstance.remove === 'function') {
+                  componentInstance.remove();
+               }
+            } catch (cleanupError) {
+               this.logger.logError('Slice', `Rollback cleanup failed for ${componentName}`, cleanupError);
+            }
+         }
          this.logger.logError('Slice', `Error creating instance ${componentName}`, error);
          return null;
       }

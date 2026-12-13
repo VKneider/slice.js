@@ -72,12 +72,37 @@ export function securityMiddleware(options = {}) {
     publicPaths = ['/assets', '/public', '/images', '/styles']
   } = options;
 
+  const normalizedBlockedPaths = blockedPaths.map((b) => String(b).toLowerCase());
+  const normalizedPublicPaths = publicPaths.map((p) => String(p).toLowerCase().replace(/\/+$/, ''));
+
   return (req, res, next) => {
     const requestPath = decodeRequestPath(req.path);
+    const requestPathLower = requestPath.toLowerCase();
 
-    // 1. Bloquear acceso a rutas definitivamente sensibles (configuración, dependencias)
-    const isBlockedPath = blockedPaths.some(blocked =>
-      requestPath.startsWith(blocked) || requestPath.includes(blocked)
+    // 1. Prevenir path traversal y null bytes ANTES de cualquier bypass (incluyendo publicPaths)
+    const normalizedPath = path.posix.normalize(requestPath);
+    const hasTraversalSegment = requestPath.split('/').some((seg) => seg === '..');
+    if (
+      requestPath.includes('\0') ||
+      hasTraversalSegment ||
+      normalizedPath.includes('..') ||
+      normalizedPath.includes('~')
+    ) {
+      report('path-traversal', `Path traversal attempt: ${requestPath}`, { always: true });
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'Invalid path',
+        path: requestPath
+      });
+    }
+
+    // 2. Bloquear acceso a rutas definitivamente sensibles (case-insensitive para Windows/macOS)
+    const normalizedPathLower = normalizedPath.toLowerCase();
+    const isBlockedPath = normalizedBlockedPaths.some((blocked) =>
+      requestPathLower.startsWith(blocked) ||
+      requestPathLower.includes(blocked) ||
+      normalizedPathLower.startsWith(blocked) ||
+      normalizedPathLower.includes(blocked)
     );
 
     if (isBlockedPath) {
@@ -89,10 +114,10 @@ export function securityMiddleware(options = {}) {
       });
     }
 
-    // 2. Permitir acceso a assets públicos (servidos desde src/public/)
+    // 3. Permitir acceso a assets públicos (servidos desde src/public/)
     if (allowPublicAssets) {
-      const isPublicAsset = publicPaths.some(publicPath =>
-        requestPath.startsWith(publicPath)
+      const isPublicAsset = normalizedPublicPaths.some((publicPath) =>
+        normalizedPathLower === publicPath || normalizedPathLower.startsWith(`${publicPath}/`)
       );
 
       if (isPublicAsset) {
@@ -100,8 +125,8 @@ export function securityMiddleware(options = {}) {
       }
     }
 
-    // 3. Validar extensiones de archivo
-    const fileExtension = path.extname(requestPath).toLowerCase();
+    // 4. Validar extensiones de archivo
+    const fileExtension = path.extname(normalizedPath).toLowerCase();
 
     if (fileExtension && !allowedExtensions.includes(fileExtension)) {
       report('blocked-extension', `Blocked file type: ${requestPath}`, { always: true });
@@ -109,17 +134,6 @@ export function securityMiddleware(options = {}) {
         error: 'Forbidden',
         message: 'File type not allowed',
         extension: fileExtension
-      });
-    }
-
-    // 4. Prevenir path traversal attacks
-    const normalizedPath = path.normalize(requestPath);
-    if (normalizedPath.includes('..') || normalizedPath.includes('~')) {
-      report('path-traversal', `Path traversal attempt: ${requestPath}`, { always: true });
-      return res.status(403).json({
-        error: 'Forbidden',
-        message: 'Invalid path',
-        path: requestPath
       });
     }
 

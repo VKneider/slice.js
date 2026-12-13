@@ -36,19 +36,24 @@ export default class StylesManager {
           }
 
           this.themeManager = new ThemeManagerClass();
-         let theme;
+         let theme = null;
 
          if (slice.themeConfig.saveThemeLocally) {
-            theme = localStorage.getItem('sliceTheme');
+            try {
+               theme = localStorage.getItem('sliceTheme');
+            } catch {
+               theme = null;
+            }
+         }
+
+         // Saved user preference takes precedence over OS preference;
+         // useBrowserTheme only chooses the fallback when the user has not picked one.
+         if (!theme && slice.themeConfig.useBrowserTheme && typeof window?.matchMedia === 'function') {
+            theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'Dark' : 'Light';
          }
 
          if (!theme) {
             theme = slice.themeConfig.defaultTheme;
-         }
-
-         if (slice.themeConfig.useBrowserTheme) {
-            const browserTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'Dark' : 'Light';
-            theme = browserTheme;
          }
 
          await this.themeManager.applyTheme(theme);

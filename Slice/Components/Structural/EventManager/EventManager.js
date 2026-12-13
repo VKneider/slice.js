@@ -375,16 +375,37 @@ export default class EventManager {
     * // Despues...
     * slice.events.unsubscribe('evento', id);
     */
+   _unregisterComponentSubscription(componentSliceId, eventName, subscriptionId) {
+      if (!componentSliceId) return;
+      const set = this.componentSubscriptions.get(componentSliceId);
+      if (!set) return;
+      for (const entry of set) {
+         if (entry.eventName === eventName && entry.subscriptionId === subscriptionId) {
+            set.delete(entry);
+            break;
+         }
+      }
+      if (set.size === 0) {
+         this.componentSubscriptions.delete(componentSliceId);
+      }
+   }
+
    unsubscribe(eventName, subscriptionId) {
-      if (!this.subscriptions.has(eventName)) {
+      const bucket = this.subscriptions.get(eventName);
+      if (!bucket) {
          return false;
       }
 
-      const removed = this.subscriptions.get(eventName).delete(subscriptionId);
+      const sub = bucket.get(subscriptionId);
+      const removed = bucket.delete(subscriptionId);
 
       // Limpiar Map vacío
-      if (this.subscriptions.get(eventName).size === 0) {
+      if (bucket.size === 0) {
          this.subscriptions.delete(eventName);
+      }
+
+      if (removed && sub?.componentSliceId) {
+         this._unregisterComponentSubscription(sub.componentSliceId, eventName, subscriptionId);
       }
 
       if (removed) {
@@ -432,16 +453,26 @@ export default class EventManager {
          this._recordEmitter(eventName, source);
       }
 
-      if (!this.subscriptions.has(eventName)) {
+      const initialBucket = this.subscriptions.get(eventName);
+      if (!initialBucket) {
          return;
       }
 
+      // Snapshot entries so callbacks that unsubscribe or destroy components
+      // mid-emit cannot mutate iteration or crash when deleting the last listener.
+      const snapshot = Array.from(initialBucket.entries());
       const toRemove = [];
 
-      for (const [subscriptionId, subscription] of this.subscriptions.get(eventName)) {
+      for (const [subscriptionId, subscription] of snapshot) {
+         // Skip if an earlier callback already unsubscribed this listener.
+         const currentBucket = this.subscriptions.get(eventName);
+         if (!currentBucket || !currentBucket.has(subscriptionId)) {
+            continue;
+         }
+
          if (subscription.componentSliceId) {
             if (!slice.controller.activeComponents.has(subscription.componentSliceId)) {
-               toRemove.push(subscriptionId);
+               toRemove.push({ subscriptionId, componentSliceId: subscription.componentSliceId });
                continue;
             }
          }
@@ -454,17 +485,23 @@ export default class EventManager {
 
          // Si es subscribeOnce, marcar para eliminar
          if (subscription.once) {
-            toRemove.push(subscriptionId);
+            toRemove.push({ subscriptionId, componentSliceId: subscription.componentSliceId });
          }
       }
 
-      // Limpiar suscripciones marcadas
-      toRemove.forEach((id) => {
-         this.subscriptions.get(eventName).delete(id);
-      });
+      // Limpiar suscripciones marcadas (re-checking bucket presence in case callbacks cleared it)
+      const finalBucket = this.subscriptions.get(eventName);
+      for (const { subscriptionId, componentSliceId } of toRemove) {
+         if (finalBucket) {
+            finalBucket.delete(subscriptionId);
+         }
+         if (componentSliceId) {
+            this._unregisterComponentSubscription(componentSliceId, eventName, subscriptionId);
+         }
+      }
 
       // Limpiar Map vacío
-      if (this.subscriptions.get(eventName).size === 0) {
+      if (finalBucket && finalBucket.size === 0) {
          this.subscriptions.delete(eventName);
       }
    }

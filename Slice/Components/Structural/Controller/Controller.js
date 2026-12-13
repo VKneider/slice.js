@@ -477,14 +477,7 @@ export default class Controller {
      // await import() see the flags set immediately when the Promise resolves.
      const { components, metadata } = bundle;
      const bundleKey = metadata?.bundleKey;
-     if (bundleKey) {
-        this.loadedBundles.add(bundleKey);
-        if (metadata?.type === 'critical') {
-           this.criticalBundleLoaded = true;
-        }
-     }
-
-    slice.logger.logInfo('Controller', `📦 Registering bundle: ${metadata.type} (${metadata.componentCount} components)`);
+      slice.logger.logInfo('Controller', `📦 Registering bundle: ${metadata.type} (${metadata.componentCount} components)`);
 
       const entries = Object.entries(components);
       const chunkSize = 50;
@@ -535,6 +528,15 @@ export default class Controller {
                       setTimeout(processChunk, 0);
                    }
                    return;
+                }
+
+                // Mark the bundle loaded ONLY after every chunk has finished registering
+                // so concurrent slice.build() calls never see a half-registered bundle.
+                if (bundleKey) {
+                   this.loadedBundles.add(bundleKey);
+                   if (metadata?.type === 'critical') {
+                      this.criticalBundleLoaded = true;
+                   }
                 }
 
                 slice.logger.info('Controller', `Bundle registration completed: ${metadata.componentCount} components processed`);
@@ -594,10 +596,19 @@ export default class Controller {
          return 'critical';
       }
 
+      // Check shared bundles
+      if (this.bundleConfig.bundles.shared) {
+         for (const [bundleName, bundleInfo] of Object.entries(this.bundleConfig.bundles.shared)) {
+            if (bundleInfo?.components?.includes(componentName)) {
+               return bundleName;
+            }
+         }
+      }
+
       // Find component in route bundles
       if (this.bundleConfig.bundles.routes) {
          for (const [bundleName, bundleInfo] of Object.entries(this.bundleConfig.bundles.routes)) {
-            if (bundleInfo.components?.includes(componentName)) {
+            if (bundleInfo?.components?.includes(componentName)) {
                return bundleName;
             }
          }
@@ -617,10 +628,19 @@ export default class Controller {
          return this.criticalBundleLoaded;
       }
 
+      // Check shared bundles
+      if (this.bundleConfig.bundles.shared) {
+         for (const [bundleName, bundleInfo] of Object.entries(this.bundleConfig.bundles.shared)) {
+            if (bundleInfo?.components?.includes(componentName)) {
+               return this.loadedBundles.has(bundleName);
+            }
+         }
+      }
+
       // Check route bundles
       if (this.bundleConfig.bundles.routes) {
          for (const [bundleName, bundleInfo] of Object.entries(this.bundleConfig.bundles.routes)) {
-            if (bundleInfo.components?.includes(componentName)) {
+            if (bundleInfo?.components?.includes(componentName)) {
                return this.loadedBundles.has(bundleName);
             }
          }
@@ -638,6 +658,7 @@ export default class Controller {
       // Find component in any loaded bundle
       const allBundles = [
          { name: 'critical', data: this.bundleConfig.bundles.critical },
+         ...Object.entries(this.bundleConfig.bundles.shared || {}).map(([name, data]) => ({ name, data })),
          ...Object.entries(this.bundleConfig.bundles.routes || {}).map(([name, data]) => ({ name, data })),
       ];
 
@@ -745,36 +766,38 @@ export default class Controller {
       return true;
    }
 
-   registerComponentsRecursively(component, parent = null) {
+   registerComponentsRecursively(component, parent = null, visited = new Set()) {
+      if (!component || visited.has(component)) return;
+      visited.add(component);
+
       // Assign parent if not already set
-      if (!component.parentComponent) {
+      if (!component.parentComponent && parent) {
          component.parentComponent = parent;
       }
+      if (component.parentComponent) {
+         component._depth = (component.parentComponent._depth || 0) + 1;
+      }
 
-      // Recursively assign parent to children
-      component.querySelectorAll('*').forEach((child) => {
-         if (child.tagName.startsWith('SLICE-')) {
-            // Only the call that establishes the DIRECT parent link feeds the
-            // index — the depth-first recursion sets a node's parent before an
-            // outer ancestor's forEach reaches it, so `component` here is the
-            // immediate enclosing component.
+      if (typeof component.querySelectorAll !== 'function') return;
+
+      // Depth-first walk with `visited`: O(n) (each subtree visited once) while
+      // guaranteeing every descendant gets its DIRECT enclosing SLICE-* parent.
+      for (const child of component.querySelectorAll('*')) {
+         if (typeof child.tagName === 'string' && child.tagName.startsWith('SLICE-')) {
+            if (visited.has(child)) continue;
             if (!child.parentComponent) {
                child.parentComponent = component;
-               // 🔁 Maintain childrenIndex so destroyComponent(parent) cascades
-               // to children built via slice.build (which registers them WITHOUT
-               // a parent, leaving the index otherwise empty). Without this, a
-               // parent's destroy never finds — and never cleans up — its children.
                if (child.sliceId && component.sliceId) {
                   if (!this.childrenIndex.has(component.sliceId)) {
                      this.childrenIndex.set(component.sliceId, new Set());
                   }
                   this.childrenIndex.get(component.sliceId).add(child.sliceId);
-                  child._depth = (component._depth || 0) + 1;
                }
             }
-            this.registerComponentsRecursively(child, component);
+            child._depth = (child.parentComponent?._depth || 0) + 1;
+            this.registerComponentsRecursively(child, component, visited);
          }
-      });
+      }
    }
 
    /**
@@ -805,32 +828,48 @@ export default class Controller {
       let pending;
       let hasPending = false;
 
+      const runLoop = async (initialArgs) => {
+         let currentArgs = initialArgs;
+         try {
+            while (true) {
+               try {
+                  await inner(currentArgs);
+               } catch (error) {
+                  slice.logger.logError(component.constructor.name, 'update() failed', error);
+               }
+
+               if (!alive()) {                       // destruido a mitad del await: limpiar lo construido
+                  if (typeof component.querySelectorAll === 'function') {
+                     controller.destroyByContainer(component);
+                  }
+                  hasPending = false;
+                  pending = undefined;
+                  return;                            // y NO correr el pendiente
+               }
+
+               if (!hasPending) {
+                  return;
+               }
+               hasPending = false;
+               currentArgs = pending;
+               pending = undefined;
+            }
+         } finally {
+            running = null;
+         }
+      };
+
       component.update = function (next) {
          if (!alive()) return;                       // ya destruido: nada
          const args = next ?? component.props;       // sin args -> this.props (lo mantiene el Router)
 
-         if (running) {                              // coalesce: conserva solo lo último
+         if (running) {                              // coalesce: conserva solo lo último y comparte la promesa completa
             pending = args;
             hasPending = true;
             return running;
          }
 
-         running = Promise.resolve(inner(args))
-            .catch((error) => slice.logger.logError(component.constructor.name, 'update() failed', error))
-            .finally(() => {
-               running = null;
-               if (!alive()) {                       // destruido a mitad del await: limpiar lo construido
-                  controller.destroyByContainer(component);
-                  return;                            // y NO correr el pendiente
-               }
-               if (hasPending) {
-                  hasPending = false;
-                  const next = pending;
-                  pending = undefined;
-                  component.update(next);
-               }
-            });
-
+         running = runLoop(args);
          return running;
       };
    }
@@ -1117,15 +1156,24 @@ export default class Controller {
     * @returns {Set<string>} Set de todos los sliceIds encontrados
     */
    findAllNestedComponentsInContainer(container, collected = new Set()) {
+      if (!container || typeof container.querySelectorAll !== 'function') {
+         return collected;
+      }
+
       // Buscar todos los elementos con slice-id en el contenedor
       const sliceComponents = container.querySelectorAll('[slice-id]');
 
       sliceComponents.forEach((element) => {
-         const sliceId = element.getAttribute('slice-id') || element.sliceId;
-         if (sliceId && this.activeComponents.has(sliceId)) {
+         const sliceId = (typeof element.getAttribute === 'function' ? element.getAttribute('slice-id') : null) || element.sliceId;
+         if (sliceId && this.activeComponents.has(sliceId) && !collected.has(sliceId)) {
             collected.add(sliceId);
             // 🚀 Usar índice para buscar hijos recursivamente
             this.findAllChildComponents(sliceId, collected);
+            // También incluir descendientes DOM añadidos dinámicamente tras init()
+            const nestedComp = this.activeComponents.get(sliceId);
+            if (nestedComp && nestedComp !== element && typeof nestedComp.querySelectorAll === 'function') {
+               this.findAllNestedComponentsInContainer(nestedComp, collected);
+            }
          }
       });
 
@@ -1163,6 +1211,12 @@ export default class Controller {
 
          // 🚀 OPTIMIZADO: Usa childrenIndex en lugar de recorrer todos los componentes
          this.findAllChildComponents(sliceId, allSliceIdsToDestroy);
+
+         // También escanear descendientes DOM con [slice-id] agregados dinámicamente tras init()
+         const rootComp = this.activeComponents.get(sliceId);
+         if (rootComp && typeof rootComp.querySelectorAll === 'function') {
+            this.findAllNestedComponentsInContainer(rootComp, allSliceIdsToDestroy);
+         }
       }
 
       // PASO 2: Ordenar por profundidad (más profundos primero)

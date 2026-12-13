@@ -208,7 +208,13 @@ export function sliceFallback(options = {}) {
   const fallback = (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
 
-    const pathname = decodeURI(req.path).replace(/\/+$/, '') || '/';
+    let decodedPath;
+    try {
+      decodedPath = decodeURI(req.path);
+    } catch {
+      return res.status(400).send('Bad Request');
+    }
+    const pathname = decodedPath.replace(/\/+$/, '') || '/';
 
     // Unknown /api paths answer JSON, never the shell. This used to live in the
     // factory, where it swallowed every API router the app mounted afterwards.
@@ -627,18 +633,28 @@ export function createSliceServer(options = {}) {
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
-  // Configurar headers de CORS
-  app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  // Configurar headers de CORS (desactivable con `options.cors: false` o personalizable)
+  if (options.cors !== false) {
+    const corsConfig = typeof options.cors === 'object' && options.cors !== null ? options.cors : {};
+    const allowOrigin = corsConfig.origin ?? '*';
+    const allowMethods = corsConfig.methods ?? 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
+    const allowHeaders =
+      corsConfig.headers ?? 'Origin, X-Requested-With, Content-Type, Accept, Authorization';
+    const allowCredentials = Boolean(corsConfig.credentials);
 
-    if (req.method === 'OPTIONS') {
-      res.sendStatus(200);
-    } else {
-      next();
-    }
-  });
+    app.use((req, res, next) => {
+      if (allowOrigin) res.header('Access-Control-Allow-Origin', allowOrigin);
+      res.header('Access-Control-Allow-Methods', allowMethods);
+      res.header('Access-Control-Allow-Headers', allowHeaders);
+      if (allowCredentials) res.header('Access-Control-Allow-Credentials', 'true');
+
+      if (req.method === 'OPTIONS') {
+        res.sendStatus(200);
+      } else {
+        next();
+      }
+    });
+  }
 
   // ==============================================
   // RUNTIME MODE ENDPOINT
@@ -743,6 +759,25 @@ export function createSliceServer(options = {}) {
 
     app.use('/Slice', (req, res) => res.status(404).send('Not found'));
     app.use('/Components', (req, res) => res.status(404).send('Not found'));
+
+    // Production blocklist MUST run BEFORE precompressedStatic, /bundles, and express.static
+    // so `.map.br`/`.map.gz`, `.d.ts`, `.env`, and `/slice-events.generated.js` (when disabled)
+    // cannot bypass the guard.
+    app.use((req, res, next) => {
+      const requestPath = decodeRequestPath(req.path);
+      if (
+        /\.map$/i.test(requestPath) ||
+        /\.d\.ts$/i.test(requestPath) ||
+        /(?:^|\/)\.env(?:\.|$)/i.test(requestPath) ||
+        /(?:^|\/)package(?:-lock)?\.json$/i.test(requestPath) ||
+        /(?:^|\/)node_modules(?:\/|$)/i.test(requestPath) ||
+        (requestPath.startsWith('/dist/') && !requestPath.startsWith('/dist/bundles/')) ||
+        (!eventsUiEnabled && /^\/slice-events\.generated\.js$/i.test(requestPath))
+      ) {
+        return res.status(404).send('Not found');
+      }
+      next();
+    });
   }
 
   // Bundles are unversioned build output: never cache them. Set before every
@@ -853,7 +888,13 @@ export function createSliceServer(options = {}) {
           return next();
         }
 
-        const filePath = path.join(srcRoot, decodeURIComponent(reqPath));
+        let decodedReqPath;
+        try {
+          decodedReqPath = decodeURIComponent(reqPath);
+        } catch {
+          return res.status(400).send('Bad Request');
+        }
+        const filePath = path.join(srcRoot, decodedReqPath);
         const normalized = path.normalize(filePath);
         if (normalized !== srcRoot && !normalized.startsWith(srcRoot + path.sep)) {
           return next(); // path traversal guard
@@ -879,26 +920,8 @@ export function createSliceServer(options = {}) {
     app.use(express.static(path.join(projectRoot, folderDeployed, 'public')));
     app.use(express.static(path.join(projectRoot, folderDeployed)));
   } else {
-    // Production never exposes source maps, type declarations, package manifests
-    // or the source tree. `--sourcemap` / `--no-minify` are opt-in developer
-    // choices, not public output.
-    app.use((req, res, next) => {
-      // `express.static` decodes percent-encoding; inspect the same path so
-      // `/%2eenv`, `/%2emap` or `/%64ist/...` cannot slip past this guard.
-      const requestPath = decodeRequestPath(req.path);
-      if (
-        /\.map$/i.test(requestPath) ||
-        /\.d\.ts$/i.test(requestPath) ||
-        /(?:^|\/)\.env(?:\.|$)/i.test(requestPath) ||
-        /(?:^|\/)package(?:-lock)?\.json$/i.test(requestPath) ||
-        /(?:^|\/)node_modules(?:\/|$)/i.test(requestPath) ||
-        (requestPath.startsWith('/dist/') && !requestPath.startsWith('/dist/bundles/'))
-      ) {
-        return res.status(404).send('Not found');
-      }
-      next();
-    });
-
+    // Production blocklist and /slice-events.generated.js guard already ran above
+    // before createPrecompressedStatic and static mounts.
     // Serve the built public/ assets at the root URL.
     app.use(express.static(path.join(projectRoot, folderDeployed, 'public')));
     app.use('/App', express.static(path.join(projectRoot, folderDeployed, 'App')));

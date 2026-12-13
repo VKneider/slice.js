@@ -323,6 +323,15 @@ export default class ContextManager {
 
       this.contexts.delete(name);
 
+      // Clean up all `context:<name>` subscriptions so destroyed contexts do not leak listeners.
+      const eventName = `context:${name}`;
+      const bucket = slice.events?.subscriptions?.get(eventName);
+      if (bucket) {
+         for (const subscriptionId of Array.from(bucket.keys())) {
+            slice.events.unsubscribe(eventName, subscriptionId);
+         }
+      }
+
       if (slice.events?.emit) {
          slice.events.emit('context:__destroyed', { name });
       }
@@ -368,8 +377,8 @@ export default class ContextManager {
     * Comparar dos valores (shallow)
     */
    _isEqual(a, b) {
-      // Mismo valor primitivo o referencia
-      if (a === b) return true;
+      // Mismo valor primitivo (incluye NaN === NaN) o referencia
+      if (Object.is(a, b)) return true;
 
       // Si alguno es null/undefined
       if (a == null || b == null) return false;
@@ -377,14 +386,45 @@ export default class ContextManager {
       // Si no son objetos, ya sabemos que son diferentes
       if (typeof a !== 'object' || typeof b !== 'object') return false;
 
-      // Comparación shallow de objetos
+      // Tipos built-in cuyas propiedades no son enumerables en Object.keys()
+      if (a instanceof Date || b instanceof Date) {
+         return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
+      }
+      if (a instanceof RegExp || b instanceof RegExp) {
+         return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+      }
+      if (a instanceof Set || b instanceof Set) {
+         if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
+         for (const val of a) {
+            if (!b.has(val)) return false;
+         }
+         return true;
+      }
+      if (a instanceof Map || b instanceof Map) {
+         if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+         for (const [k, val] of a) {
+            if (!b.has(k) || !Object.is(b.get(k), val)) return false;
+         }
+         return true;
+      }
+      if (Array.isArray(a) || Array.isArray(b)) {
+         if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+         for (let i = 0; i < a.length; i += 1) {
+            if (!Object.is(a[i], b[i])) return false;
+         }
+         return true;
+      }
+
+      // Comparación shallow de objetos planos
       const keysA = Object.keys(a);
       const keysB = Object.keys(b);
 
       if (keysA.length !== keysB.length) return false;
 
       for (const key of keysA) {
-         if (a[key] !== b[key]) return false;
+         if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
+            return false;
+         }
       }
 
       return true;
