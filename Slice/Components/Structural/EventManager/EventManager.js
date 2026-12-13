@@ -188,6 +188,7 @@ export default class EventManager {
     */
    _seedFrameworkEvents() {
       const framework = {
+         'router:beforeChange': { description: 'Router is about to render a new route', payload: null },
          'router:change': { description: 'Router navigated to a new route', payload: null },
          'context:__created': { description: 'A context was created', payload: { name: 'string', state: 'object' } },
          'translator:change': { description: 'The active locale changed', payload: { locale: 'string', previous: 'string' } },

@@ -2,7 +2,7 @@
 id: "0004"
 title: "Atomic Router swap, consistent revisit params and Loading defaults"
 repo: "slice.js"
-status: proposed
+status: done
 area: framework
 priority: high
 created: 2026-12-13
@@ -86,10 +86,11 @@ Verified directly against `Slice/Components/Structural/Router/Router.js` and `sr
 
 ## Open questions
 
-- [ ] On cached revisit in `Router.handleRoute()`, should `existingComponent` stay attached (when same route component with new params) or attach *before* `update()` so `this.isConnected === true` even when switching from another route?
-- [ ] Should we keep spreading `...params` alongside `params` for one minor version for backward compatibility?
-- [ ] Should `router:beforeChange` be an official framework event or is `beforeEach` sufficient?
+- [x] On cached revisit in `Router.handleRoute()`, keep the current view mounted while `await existingComponent.update()` runs and swap atomically with `replaceChildren()` (no-op when the same view stays active).
+- [x] Keep spreading `...params` alongside `params` on `existingComponent.props` for backward compatibility while also calling `slice.setComponentProps(existingComponent, { params })` when `static props` declares `params`.
+- [x] Emit `router:beforeChange` before rendering and pre-declare it in `EventManager._seedFrameworkEvents()`.
 
 ## Decision log
 
 - 2026-12-13 - Created as `proposed` after empirical reproduction against `Router.js` and `src/sliceConfig.json`.
+- 2026-12-13 - Promoted to `in-progress`, implemented in `Router.js`, `EventManager.js`, and `src/sliceConfig.json` with unit tests (`Slice/tests/router-revisit-atomic.test.js`, 148/148 passing), verified with `verify:conclave`, documented in `slice.js_docs` + skill `v1.38.0`, and marked `done`.

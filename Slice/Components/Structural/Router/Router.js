@@ -489,6 +489,9 @@ export default class Router {
     * @returns {Promise<void>}
     */
    async _performNavigation(to, from) {
+      // Emitir evento previo al render para que shells sincronicen clases de layout antes del swap
+      this._emitRouteEvent('router:beforeChange', to, from);
+
       // Renderizar la nueva ruta
       await this.onRouteChange();
 
@@ -640,12 +643,28 @@ export default class Router {
 
       try {
          if (existingComponent) {
-            targetElement.innerHTML = '';
+            const nextParams = params || {};
+            if (existingComponent.props) {
+               // Keep nested `params` consistent with first-visit slice.build(name, { params, sliceId })
+               // while preserving top-level spread for backward compatibility with legacy routes.
+               existingComponent.props = {
+                  ...existingComponent.props,
+                  ...nextParams,
+                  params: nextParams,
+               };
+            }
+            const declaredProps = existingComponent.constructor?.props;
+            if (declaredProps && Object.prototype.hasOwnProperty.call(declaredProps, 'params')) {
+               if (typeof slice.setComponentProps === 'function') {
+                  slice.setComponentProps(existingComponent, { params: nextParams });
+               } else if (typeof slice.controller?.setComponentProps === 'function') {
+                  slice.controller.setComponentProps(existingComponent, { params: nextParams });
+               }
+            }
             if (existingComponent.update) {
-               existingComponent.props = { ...existingComponent.props, ...params };
                await existingComponent.update();
             }
-            targetElement.appendChild(existingComponent);
+            this._swapTargetContent(targetElement, existingComponent);
             await this.renderRoutesInComponent(existingComponent);
          } else {
             const component = await slice.build(componentName, {
@@ -665,8 +684,7 @@ export default class Router {
                return;
             }
 
-            targetElement.innerHTML = '';
-            targetElement.appendChild(component);
+            this._swapTargetContent(targetElement, component);
 
             await this.renderRoutesInComponent(component);
          }
@@ -711,6 +729,8 @@ export default class Router {
          return;
       }
 
+      this._emitRouteEvent('router:beforeChange', to, from);
+
       await this.handleRoute(match.childRoute ? { ...match.childRoute, parentRoute: route } : route, params);
 
       // EJECUTAR AFTER EACH GUARD en carga inicial
@@ -721,10 +741,44 @@ export default class Router {
    }
 
    /**
-    * Emitir evento de cambio de ruta
-    * @param {Object} to
-    * @param {Object} from
+    * Swap a route target's content atomically without blanking between removal and insertion.
+    * Falls back to innerHTML/appendChild for minimal test doubles without replaceChildren().
+    * @param {Element} container
+    * @param {Node} node
+    * @returns {void}
     */
+   _swapTargetContent(container, node) {
+      if (container.children?.length === 1 && container.children[0] === node) {
+         return;
+      }
+      if (typeof container.replaceChildren === 'function') {
+         container.replaceChildren(node);
+         return;
+      }
+      container.innerHTML = '';
+      container.appendChild(node);
+   }
+
+   /**
+    * Emit a lifecycle router event via EventManager (when enabled) or window CustomEvent.
+    * @param {'router:beforeChange'|'router:change'} eventName
+    * @param {RouteInfo} to
+    * @param {RouteInfo} from
+    * @returns {void}
+    */
+   _emitRouteEvent(eventName, to, from) {
+      const payload = { to, from };
+
+      if (slice.eventsConfig?.enabled && slice.events && typeof slice.events.emit === 'function') {
+         slice.events.emit(eventName, payload);
+         return;
+      }
+
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+         window.dispatchEvent(new CustomEvent(eventName, { detail: payload }));
+      }
+   }
+
    /**
     * Emit route change event.
     * @param {RouteInfo} to
@@ -732,14 +786,7 @@ export default class Router {
     * @returns {void}
     */
    _emitRouteChange(to, from) {
-      const payload = { to, from };
-
-      if (slice.eventsConfig?.enabled && slice.events && typeof slice.events.emit === 'function') {
-         slice.events.emit('router:change', payload);
-         return;
-      }
-
-      window.dispatchEvent(new CustomEvent('router:change', { detail: payload }));
+      this._emitRouteEvent('router:change', to, from);
    }
 
    // ============================================
