@@ -7,12 +7,14 @@ const logTypes = {
    DEBUG: 'debug',
 };
 
+const MAX_LOGS = 1000;
+
 export default class Logger {
    constructor() {
       this.logs = [];
       this._logListeners = new Set();
-      this.logEnabled = slice.loggerConfig.enabled;
-      this.showLogsConfig = slice.loggerConfig.showLogs;
+      this.logEnabled = slice.loggerConfig?.enabled !== false;
+      this.showLogsConfig = slice.loggerConfig?.showLogs;
 
       this.showLog = function showLog(log) {
          if (!this.showLogsConfig) return;
@@ -20,58 +22,37 @@ export default class Logger {
          const logType = log.logType;
 
          Object.keys(this.showLogsConfig).forEach((logConfig) => {
-            if (this.showLogsConfig[logConfig][logType] === true) {
-               switch (logConfig) {
-                  case 'console':
-                     switch (logType) {
-                        case logTypes.ERROR:
-                           console.error(
-                              `\x1b[31mERROR\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`,
-                              log.error
-                           );
-                           break;
-                        case logTypes.WARN:
-                           if (log.error) {
-                              console.warn(
-                                 `\x1b[33m⚠ WARN\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`,
-                                 log.error
-                              );
-                           } else {
-                              console.warn(
-                                 `\x1b[33m⚠ WARN\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`
-                              );
-                           }
-                           break;
-                        case logTypes.INFO:
-                           if (log.error) {
-                              console.log(
-                                 `\x1b[32m✔ INFO\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`,
-                                 log.error
-                              );
-                           } else {
-                              console.log(
-                                 `\x1b[32m✔ INFO\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`
-                              );
-                           }
-                           break;
-                        case logTypes.DEBUG:
-                           if (log.error) {
-                              console.debug(
-                                 `\x1b[36m🔍 DEBUG\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`,
-                                 log.error
-                              );
-                           } else {
-                              console.debug(
-                                 `\x1b[36m🔍 DEBUG\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`
-                              );
-                           }
-                           break;
-                        default:
-                           console.log(
-                              `\x1b[37mUNKNOWN\x1b[0m - ${log.componentCategory} - ${log.componentSliceId} - ${log.message}`
-                           );
-                     }
-                     break;
+            const cfg = this.showLogsConfig[logConfig];
+            if (!cfg) return;
+            // Support both "warn" and "warning" (the starter sliceConfig.json uses "warning": true).
+            const isEnabled =
+               cfg[logType] === true || (logType === logTypes.WARN && cfg.warning === true);
+            if (!isEnabled) return;
+
+            switch (logConfig) {
+               case 'console': {
+                  const prefix = `[Slice:${logType.toUpperCase()}] ${log.componentCategory || 'App'} - ${log.componentSliceId} - ${log.message}`;
+                  switch (logType) {
+                     case logTypes.ERROR:
+                        if (log.error) console.error(prefix, log.error);
+                        else console.error(prefix);
+                        break;
+                     case logTypes.WARN:
+                        if (log.error) console.warn(prefix, log.error);
+                        else console.warn(prefix);
+                        break;
+                     case logTypes.INFO:
+                        if (log.error) console.info(prefix, log.error);
+                        else console.info(prefix);
+                        break;
+                     case logTypes.DEBUG:
+                        if (log.error) console.debug(prefix, log.error);
+                        else console.debug(prefix);
+                        break;
+                     default:
+                        console.log(prefix);
+                  }
+                  break;
                }
             }
          });
@@ -88,10 +69,13 @@ export default class Logger {
          componentName = componentSliceId;
       }
 
-      let componentCategory = slice.controller.getComponentCategory(componentName);
+      let componentCategory = slice?.controller?.getComponentCategory?.(componentName) || 'Unknown';
       if (componentSliceId === 'Slice' || componentSliceId === 'ThemeManager') componentCategory = 'Structural';
       const log = new Log(logType, componentCategory, componentSliceId, message, error);
       this.logs.push(log);
+      if (this.logs.length > MAX_LOGS) {
+         this.logs.splice(0, this.logs.length - MAX_LOGS);
+      }
       this.showLog(log);
       for (const listener of this._logListeners) {
          try { listener(log); } catch (_) { }
@@ -194,6 +178,9 @@ export default class Logger {
     */
    clearLogs() {
       this.logs = [];
+      for (const listener of this._logListeners) {
+         try { listener(null); } catch (_) { }
+      }
    }
 
    /**

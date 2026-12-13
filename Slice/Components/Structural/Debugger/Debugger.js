@@ -6,18 +6,47 @@
 export default class Debugger extends HTMLElement {
    constructor() {
       super();
-      this.toggleClick = slice.debuggerConfig.click;
+      this.toggleClick = slice.debuggerConfig?.click || 'right';
       this.toggle = 'click';
       this.selectedComponentSliceId = null;
       this.isActive = false;
+      this.isMinimized = false;
       this.activeTab = 'props';
       this.currentComponent = null;
       this.componentProps = {};
       this.currentEditingProp = null;
       this.currentEditingType = null;
-      
+      this._onMouseMove = null;
+      this._onMouseUp = null;
+      this._onKeyDown = null;
+
       // ✅ Flag para prevenir interferencias externas
       this.isDebuggerInput = false;
+   }
+
+   disconnectedCallback() {
+      if (this._onMouseMove) {
+         document.removeEventListener('mousemove', this._onMouseMove);
+         this._onMouseMove = null;
+      }
+      if (this._onMouseUp) {
+         document.removeEventListener('mouseup', this._onMouseUp);
+         this._onMouseUp = null;
+      }
+      if (this._onKeyDown) {
+         document.removeEventListener('keydown', this._onKeyDown);
+         this._onKeyDown = null;
+      }
+      this.currentComponent = null;
+   }
+
+   escapeHtml(value) {
+      return String(value ?? '')
+         .replace(/&/g, '&amp;')
+         .replace(/</g, '&lt;')
+         .replace(/>/g, '&gt;')
+         .replace(/"/g, '&quot;')
+         .replace(/'/g, '&#39;');
    }
 
    /**
@@ -49,6 +78,7 @@ export default class Debugger extends HTMLElement {
    setupElements() {
       this.debuggerContainer = this.querySelector('#debugger-container');
       this.closeDebugger = this.querySelector('#close-debugger');
+      this.minimizeBtn = this.querySelector('.minimize-btn');
       this.propsContainer = this.querySelector('.props-container');
       this.infoContainer = this.querySelector('.info-list');
       this.editorModal = this.querySelector('#editor-modal');
@@ -66,36 +96,62 @@ export default class Debugger extends HTMLElement {
     * @returns {void}
     */
    setupEventListeners() {
+      // Bring panel to front on interaction
+      this.debuggerContainer?.addEventListener('mousedown', () => {
+         slice._bringDevPanelToFront?.(this.debuggerContainer);
+      });
+
       // Tab navigation
       this.querySelectorAll('.tab-btn').forEach(btn => {
          btn.addEventListener('click', (e) => {
-            this.switchTab(e.target.dataset.tab);
+            this.switchTab(e.currentTarget.dataset.tab);
          });
       });
 
       // Close and minimize
-      this.closeDebugger.addEventListener('click', () => {
+      this.closeDebugger?.addEventListener('click', (e) => {
+         e.stopPropagation();
          this.hide();
-         this.isActive = false;
+      });
+
+      this.minimizeBtn?.addEventListener('click', (e) => {
+         e.stopPropagation();
+         this.toggleMinimize();
+      });
+
+      // Delegated advanced editor trigger (no inline onclick)
+      this.propsContainer?.addEventListener('click', (e) => {
+         const editBtn = e.target.closest('.edit-btn[data-edit-prop]');
+         if (!editBtn) return;
+         e.stopPropagation();
+         this.openAdvancedEditor(editBtn.dataset.editProp, editBtn.dataset.editType);
       });
 
       // Modal events
-      this.querySelector('#modal-close').addEventListener('click', () => {
+      this.querySelector('#modal-close')?.addEventListener('click', () => {
          this.closeModal();
       });
 
-      this.querySelector('#modal-cancel').addEventListener('click', () => {
+      this.querySelector('#modal-cancel')?.addEventListener('click', () => {
          this.closeModal();
       });
 
-      this.querySelector('#modal-save').addEventListener('click', () => {
+      this.querySelector('#modal-save')?.addEventListener('click', () => {
          this.savePropertyValue();
       });
+
+      this._onKeyDown = (e) => {
+         if (e.key === 'Escape' && this.editorModal?.classList.contains('active')) {
+            this.closeModal();
+         }
+      };
+      document.addEventListener('keydown', this._onKeyDown);
 
       // Editor type selector
       this.querySelectorAll('.type-btn').forEach(btn => {
          btn.addEventListener('click', (e) => {
-            this.switchEditorType(e.target.dataset.type);
+            this.switchEditorType(e.currentTarget.dataset.type);
+            this.validateEditor();
          });
       });
 
@@ -229,6 +285,17 @@ export default class Debugger extends HTMLElement {
       component.addEventListener(this.toggle, (event) => this.handleDebugClick(event, component));
    }
 
+   toggleMinimize(force) {
+      this.isMinimized = typeof force === 'boolean' ? force : !this.isMinimized;
+      if (this.debuggerContainer) {
+         this.debuggerContainer.dataset.minimized = this.isMinimized ? 'true' : 'false';
+      }
+      if (this.minimizeBtn) {
+         this.minimizeBtn.textContent = this.isMinimized ? '+' : '−';
+         this.minimizeBtn.title = this.isMinimized ? 'Restore' : 'Minimize';
+      }
+   }
+
    /**
     * Enable drag interaction for the debugger panel.
     * @returns {void}
@@ -238,30 +305,36 @@ export default class Debugger extends HTMLElement {
       let isDragging = false;
 
       const header = this.querySelector('.debugger-header');
+      if (!header || !this.debuggerContainer) return;
 
       header.addEventListener('mousedown', (event) => {
+         if (event.target.closest('.header-actions')) return;
          isDragging = true;
          offset.x = event.clientX - this.debuggerContainer.getBoundingClientRect().left;
          offset.y = event.clientY - this.debuggerContainer.getBoundingClientRect().top;
          header.style.cursor = 'grabbing';
       });
 
-      document.addEventListener('mousemove', (event) => {
-         if (isDragging) {
-            const x = event.clientX - offset.x;
-            const y = event.clientY - offset.y;
-            this.debuggerContainer.style.left = `${x}px`;
-            this.debuggerContainer.style.top = `${y}px`;
-            this.debuggerContainer.style.right = 'auto';
-         }
-      });
+      this._onMouseMove = (event) => {
+         if (!isDragging) return;
+         const rect = this.debuggerContainer.getBoundingClientRect();
+         const maxX = Math.max(0, window.innerWidth - rect.width);
+         const maxY = Math.max(0, window.innerHeight - rect.height);
+         const x = Math.min(Math.max(event.clientX - offset.x, 0), maxX);
+         const y = Math.min(Math.max(event.clientY - offset.y, 0), maxY);
+         this.debuggerContainer.style.left = `${x}px`;
+         this.debuggerContainer.style.top = `${y}px`;
+         this.debuggerContainer.style.right = 'auto';
+      };
 
-      document.addEventListener('mouseup', () => {
-         if (isDragging) {
-            isDragging = false;
-            header.style.cursor = 'grab';
-         }
-      });
+      this._onMouseUp = () => {
+         if (!isDragging) return;
+         isDragging = false;
+         header.style.cursor = 'grab';
+      };
+
+      document.addEventListener('mousemove', this._onMouseMove);
+      document.addEventListener('mouseup', this._onMouseUp);
    }
 
    /**
@@ -277,6 +350,9 @@ export default class Debugger extends HTMLElement {
       this.selectedComponentSliceId = component.sliceId;
       this.currentComponent = component;
       this.isActive = true;
+      if (this.isMinimized) {
+         this.toggleMinimize(false);
+      }
 
       // Update header info
       this.componentName.textContent = component.constructor.name;
@@ -297,6 +373,7 @@ export default class Debugger extends HTMLElement {
       // ✅ Crear UI sin interferencias
       this.updateDebuggerContent();
       this.debuggerContainer.classList.add('active');
+      slice._bringDevPanelToFront?.(this.debuggerContainer);
    }
 
    updateDebuggerContent() {
@@ -353,22 +430,31 @@ export default class Debugger extends HTMLElement {
          statusClass = 'status-optional';
       }
 
+      const safeProp = this.escapeHtml(prop);
+      const safeType = this.escapeHtml(valueType);
+      const defaultHtml = (() => {
+         if (config.default === undefined) return '';
+         let serializedDefault;
+         try {
+            serializedDefault = JSON.stringify(config.default);
+         } catch {
+            serializedDefault = String(config.default);
+         }
+         return `<div class="default-value">Default: ${this.escapeHtml(serializedDefault)}</div>`;
+      })();
+
       propWrapper.innerHTML = `
          <div class="prop-header">
             <div class="prop-title">
-               <strong>${prop}</strong>
-               <span class="prop-type">${valueType}</span>
+               <strong class="prop-name${config.required ? ' required' : ''}">${safeProp}</strong>
+               <span class="prop-type">${safeType}</span>
             </div>
             <div class="prop-status ${statusClass}">${status}</div>
          </div>
          <div class="prop-input">
             ${this.createInputForType(prop, currentValue, valueType, config)}
          </div>
-          ${(() => {
-             if (config.default === undefined) return '';
-             try { return `<div class="default-value">Default: ${JSON.stringify(config.default)}</div>`; }
-             catch { return `<div class="default-value">Default: ${String(config.default)}</div>`; }
-          })()}
+         ${defaultHtml}
       `;
 
       return propWrapper;
@@ -384,13 +470,16 @@ export default class Debugger extends HTMLElement {
     */
    createInputForType(prop, value, type, config = {}) {
       const serializedValue = this.serializeValue(value);
+      const safeProp = this.escapeHtml(prop);
+      const safeType = this.escapeHtml(type);
+      const safeValue = this.escapeHtml(serializedValue);
       
       if (type === 'boolean') {
          return `
-            <div class="input-group">
+            <div class="input-group checkbox-group">
                <input type="checkbox" 
                       class="prop-control debugger-input" 
-                      data-prop="${prop}" 
+                      data-prop="${safeProp}" 
                       ${value ? 'checked' : ''}
                       data-debugger-input="true">
                <span class="checkbox-label">${value ? 'true' : 'false'}</span>
@@ -401,8 +490,8 @@ export default class Debugger extends HTMLElement {
             <div class="input-group">
                <input type="number" 
                       class="prop-control debugger-input" 
-                      data-prop="${prop}" 
-                      value="${serializedValue}"
+                      data-prop="${safeProp}" 
+                      value="${safeValue}"
                       step="any"
                       placeholder="Enter number..."
                       data-debugger-input="true">
@@ -413,12 +502,12 @@ export default class Debugger extends HTMLElement {
             <div class="input-group">
                <input type="text" 
                       class="prop-control debugger-input" 
-                      data-prop="${prop}" 
-                      value="${serializedValue}"
+                      data-prop="${safeProp}" 
+                      value="${safeValue}"
                       readonly
                       title="Click edit button to modify"
                       data-debugger-input="true">
-               <button class="edit-btn" onclick="slice.debugger.openAdvancedEditor('${prop}', '${type}')">✏️</button>
+               <button type="button" class="edit-btn" data-edit-prop="${safeProp}" data-edit-type="${safeType}" title="Open advanced editor">✏️</button>
             </div>
          `;
       } else {
@@ -426,13 +515,27 @@ export default class Debugger extends HTMLElement {
             <div class="input-group">
                <input type="text" 
                       class="prop-control debugger-input" 
-                      data-prop="${prop}" 
-                      value="${serializedValue}"
+                      data-prop="${safeProp}" 
+                      value="${safeValue}"
                       placeholder="Enter value..."
                       data-debugger-input="true">
             </div>
          `;
       }
+   }
+
+   /**
+    * Coerce a text input string to boolean/number when appropriate without mangling booleans or whitespace.
+    * @param {string} raw
+    * @returns {string|boolean|number}
+    */
+   coerceStringValue(raw) {
+      if (raw === 'true') return true;
+      if (raw === 'false') return false;
+      if (typeof raw === 'string' && raw.trim() !== '' && !Number.isNaN(Number(raw))) {
+         return Number(raw);
+      }
+      return raw;
    }
 
    /**
@@ -442,7 +545,11 @@ export default class Debugger extends HTMLElement {
     */
    applyPropertyChange(inputElement) {
       const prop = inputElement.dataset.prop;
-      if (!prop) return;
+      if (!prop || !this.currentComponent) return;
+      if (typeof slice !== 'undefined' && slice.isComponentAlive && !slice.isComponentAlive(this.currentComponent)) {
+         this.hide();
+         return;
+      }
 
       let newValue;
       
@@ -455,18 +562,13 @@ export default class Debugger extends HTMLElement {
       } else if (inputElement.type === 'number') {
          newValue = Number(inputElement.value);
       } else {
-         newValue = inputElement.value;
-         
-         // Convert string values
-         if (newValue === 'true') newValue = true;
-         if (newValue === 'false') newValue = false;
-         if (!isNaN(newValue) && newValue !== '' && newValue !== null) newValue = Number(newValue);
+         newValue = this.coerceStringValue(inputElement.value);
       }
 
       const oldValue = this.currentComponent[prop];
       
       this.currentComponent[prop] = newValue;
-      slice.logger.logInfo('Debugger', `Updated ${prop}: ${oldValue} → ${newValue}`);
+      slice?.logger?.logInfo?.('Debugger', `Updated ${prop}: ${oldValue} → ${newValue}`);
       
       this.showVisualFeedback(inputElement);
    }
@@ -571,28 +673,49 @@ export default class Debugger extends HTMLElement {
    }
 
    /**
-    * Validate editor contents for current type.
+    * Validate function source syntax WITHOUT executing it.
+    * @param {string} source
     * @returns {void}
+    */
+   _assertFunctionSyntax(source) {
+      const isFunctionExpr = /^(async\s+)?function(\s+[A-Za-z_$][\w$]*)?\s*\([^()]*\)\s*\{[\s\S]*\}$/.test(source);
+      const isArrowExpr = /^(async\s+)?(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*[\s\S]+$/.test(source);
+      if (!source || (!isFunctionExpr && !isArrowExpr)) {
+         throw new SyntaxError('Expected a function declaration or arrow function');
+      }
+      // Compiling via new Function without invoking checks JS syntax with zero side effects.
+      new Function(`return (${source});`);
+   }
+
+   /**
+    * Validate editor contents for current type without executing user code.
+    * @returns {boolean}
     */
    validateEditor() {
       const value = this.propertyEditor.value.trim();
       const type = this.normalizeEditorType(this.currentEditingType) || 'json';
-      
+      const saveBtn = this.querySelector('#modal-save');
+
       try {
          if (type === 'function') {
-            new Function('return ' + value)();
+            this._assertFunctionSyntax(value);
          } else {
             JSON.parse(value);
          }
-         
-         this.validationMessage.textContent = '✅ Valid syntax';
-         this.validationMessage.style.color = '#4CAF50';
-         this.querySelector('#modal-save').disabled = false;
+
+         if (this.validationMessage) {
+            this.validationMessage.textContent = '✅ Valid syntax';
+            this.validationMessage.style.color = 'var(--si-success, #46d39a)';
+         }
+         if (saveBtn) saveBtn.disabled = false;
+         return true;
       } catch (error) {
-         this.validationMessage.textContent = `❌ ${error.message}`;
-         this.validationMessage.style.color = '#F44336';
-         this.querySelector('#modal-save').disabled = true;
-         slice.logger?.warn?.('Debugger', 'Validation error in editor', error);
+         if (this.validationMessage) {
+            this.validationMessage.textContent = `❌ ${error.message}`;
+            this.validationMessage.style.color = 'var(--si-danger, #ff6b6b)';
+         }
+         if (saveBtn) saveBtn.disabled = true;
+         return false;
       }
    }
 
@@ -601,33 +724,43 @@ export default class Debugger extends HTMLElement {
     * @returns {void}
     */
    savePropertyValue() {
+      if (!this.currentComponent || !this.currentEditingProp) return;
       const value = this.propertyEditor.value.trim();
       const type = this.normalizeEditorType(this.currentEditingType) || 'json';
-      
+
       try {
          let newValue;
-         
+
          if (type === 'function') {
-            newValue = new Function('return ' + value)();
+            this._assertFunctionSyntax(value);
+            newValue = new Function(`return (${value});`)();
+            if (typeof newValue !== 'function') {
+               throw new TypeError('Expression did not evaluate to a function');
+            }
          } else {
             newValue = JSON.parse(value);
          }
-         
-         this.currentComponent[this.currentEditingProp] = newValue;
+
+         const targetProp = this.currentEditingProp;
+         this.currentComponent[targetProp] = newValue;
          this.closeModal();
-         
-         slice.logger.logInfo('Debugger', `Updated ${this.currentEditingProp} via advanced editor`);
-         
-         const input = this.querySelector(`[data-prop="${this.currentEditingProp}"]`);
+
+         slice?.logger?.logInfo?.('Debugger', `Updated ${targetProp} via advanced editor`);
+
+         const input = Array.from(this.querySelectorAll('[data-prop]')).find(
+            (el) => el.dataset.prop === targetProp
+         );
          if (input) {
             input.value = this.serializeValue(newValue);
             this.showVisualFeedback(input);
          }
-         
+
       } catch (error) {
-         this.validationMessage.textContent = `❌ ${error.message}`;
-         this.validationMessage.style.color = '#F44336';
-         slice.logger?.error?.('Debugger', `Failed to save ${this.currentEditingProp}`, error);
+         if (this.validationMessage) {
+            this.validationMessage.textContent = `❌ ${error.message}`;
+            this.validationMessage.style.color = 'var(--si-danger, #ff6b6b)';
+         }
+         slice?.logger?.logError?.('Debugger', `Failed to save ${this.currentEditingProp}`, error);
       }
    }
 
@@ -635,11 +768,13 @@ export default class Debugger extends HTMLElement {
     * Close the advanced editor modal.
     * @returns {void}
     */
-    closeModal() {
-      this.editorModal.classList.remove('active');
+   closeModal() {
+      this.editorModal?.classList.remove('active');
       this.currentEditingProp = null;
       this.currentEditingType = null;
-      this.validationMessage.textContent = '';
+      if (this.validationMessage) {
+         this.validationMessage.textContent = '';
+      }
    }
 
    /**
@@ -647,6 +782,7 @@ export default class Debugger extends HTMLElement {
     * @returns {void}
     */
    resetValues() {
+      if (!this.currentComponent) return;
       const ComponentClass = this.currentComponent.constructor;
       const configuredProps = ComponentClass.props || {};
       let resetCount = 0;
@@ -654,24 +790,26 @@ export default class Debugger extends HTMLElement {
       Object.entries(configuredProps).forEach(([prop, config]) => {
          if (config.default !== undefined) {
             this.currentComponent[prop] = config.default;
-            
-            const input = this.querySelector(`[data-prop="${prop}"]`);
-            if (input && !input.readOnly) {
+
+            const input = Array.from(this.querySelectorAll('[data-prop]')).find(
+               (el) => el.dataset.prop === prop
+            );
+            if (input) {
                if (input.type === 'checkbox') {
-                  input.checked = config.default;
-                  const label = input.parentNode.querySelector('.checkbox-label');
+                  input.checked = Boolean(config.default);
+                  const label = input.parentNode?.querySelector('.checkbox-label');
                   if (label) {
                      label.textContent = config.default ? 'true' : 'false';
                   }
                } else {
                   input.value = this.serializeValue(config.default);
                }
-               resetCount++;
             }
+            resetCount++;
          }
       });
 
-      slice.logger.logInfo('Debugger', 'Reset values to defaults');
+      slice?.logger?.logInfo?.('Debugger', 'Reset values to defaults');
       this.showResetFeedback(resetCount);
    }
 
@@ -701,7 +839,7 @@ export default class Debugger extends HTMLElement {
     */
    updateInfoTab() {
       const infoContainer = this.querySelector('.info-list');
-      if (!infoContainer) return;
+      if (!infoContainer || !this.currentComponent) return;
       
       const component = this.currentComponent;
       
@@ -716,8 +854,8 @@ export default class Debugger extends HTMLElement {
       
       infoContainer.innerHTML = info.map(item => `
          <div class="info-item">
-            <span class="info-label">${item.label}</span>
-            <span class="info-value">${item.value}</span>
+            <span class="info-label">${this.escapeHtml(item.label)}</span>
+            <span class="info-value">${this.escapeHtml(item.value)}</span>
          </div>
       `).join('');
    }
@@ -797,8 +935,10 @@ export default class Debugger extends HTMLElement {
     * @returns {void}
     */
    hide() {
-      this.debuggerContainer.classList.remove('active');
+      this.debuggerContainer?.classList.remove('active');
       this.closeModal();
+      this.isActive = false;
+      this.currentComponent = null;
    }
 }
 
@@ -817,12 +957,12 @@ return `
    ============================================================ */
 slice-debugger {
     --si-accent: var(--primary-color, #6ee7ff);
-    --si-accent-rgb: var(--primary-color-rgb, 110, 231, 255);
-    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.88));
-    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.035));
-    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.06));
-    --si-inset: var(--primary-color-shade, rgba(0, 0, 0, 0.28));
-    --si-border: var(--medium-color, rgba(255, 255, 255, 0.09));
+    --si-accent-contrast: var(--primary-color-contrast, #ffffff);
+    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.94));
+    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.08));
+    --si-inset: color-mix(in srgb, var(--si-border) 14%, var(--si-surface));
+    --si-border: var(--medium-color, rgba(255, 255, 255, 0.14));
     --si-text: var(--font-primary-color, #e8eaf2);
     --si-dim: var(--font-secondary-color, #888fa6);
     --si-danger: var(--danger-color, #ff6b6b);
@@ -841,18 +981,18 @@ slice-debugger #debugger-container {
    position: fixed;
    top: 20px;
    right: 20px;
-   width: 430px;
+   width: min(430px, calc(100vw - 32px));
    height: 85vh;
    max-height: 85vh;
    background: var(--si-surface);
    border: 1px solid var(--si-border);
    border-radius: 16px;
    box-shadow:
-      0 30px 70px -16px rgba(0, 0, 0, 0.6),
-      0 0 0 1px rgba(0, 0, 0, 0.2),
-      0 0 46px -20px rgba(var(--si-accent-rgb), 0.6);
+      0 30px 70px -16px rgba(0, 0, 0, 0.55),
+      0 0 0 1px rgba(0, 0, 0, 0.14),
+      0 0 46px -20px color-mix(in srgb, var(--si-accent) 55%, transparent);
    color: var(--si-text);
-   z-index: 10000;
+   z-index: 2147483500;
    overflow: hidden;
    -webkit-backdrop-filter: blur(24px) saturate(1.3);
    backdrop-filter: blur(24px) saturate(1.3);
@@ -862,6 +1002,13 @@ slice-debugger #debugger-container.active {
    display: flex;
    flex-direction: column;
    animation: si-inspector-in 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+slice-debugger #debugger-container[data-minimized="true"] {
+   height: auto;
+}
+slice-debugger #debugger-container[data-minimized="true"] .debugger-content {
+   display: none;
 }
 
 @keyframes si-inspector-in {
@@ -881,8 +1028,9 @@ slice-debugger #debugger-container::before {
 }
 
 slice-debugger .debugger-header {
+   flex-shrink: 0;
    background:
-      radial-gradient(140% 160% at 0% 0%, rgba(var(--si-accent-rgb), 0.14), transparent 55%),
+      radial-gradient(140% 160% at 0% 0%, color-mix(in srgb, var(--si-accent) 14%, transparent), transparent 55%),
       var(--si-raised);
    color: var(--si-text);
    padding: 13px 15px;
@@ -896,6 +1044,7 @@ slice-debugger .header-content {
    display: flex;
    justify-content: space-between;
    align-items: center;
+   gap: 10px;
 }
 
 slice-debugger .component-info {
@@ -910,11 +1059,13 @@ slice-debugger .component-icon {
    width: 30px; height: 30px;
    display: flex; align-items: center; justify-content: center;
    border-radius: 9px;
-   background: rgba(var(--si-accent-rgb), 0.12);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.28);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 30%, transparent);
    color: var(--si-accent);
    flex-shrink: 0;
 }
+
+slice-debugger .component-details { min-width: 0; }
 
 slice-debugger .component-name {
    font-size: 13px;
@@ -932,17 +1083,21 @@ slice-debugger .component-id {
    font-family: var(--si-mono);
    color: var(--si-dim);
    letter-spacing: 0.02em;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
 }
 
-slice-debugger .header-actions { display: flex; gap: 6px; }
+slice-debugger .header-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
 slice-debugger .minimize-btn,
 slice-debugger #close-debugger {
-   background: var(--si-raised);
+   background: var(--si-surface);
    border: 1px solid var(--si-border);
    color: var(--si-dim);
    width: 28px;
    height: 28px;
+   padding: 0;
    border-radius: 8px;
    cursor: pointer;
    display: flex;
@@ -957,24 +1112,31 @@ slice-debugger .minimize-btn:hover,
 slice-debugger #close-debugger:hover {
    color: var(--si-text);
    background: var(--si-raised-2);
-   border-color: rgba(var(--si-accent-rgb), 0.5);
+   border-color: color-mix(in srgb, var(--si-accent) 50%, transparent);
 }
-slice-debugger #close-debugger:hover { color: var(--si-danger); border-color: rgba(255, 107, 107, 0.5); }
+slice-debugger #close-debugger:hover {
+   color: var(--si-danger);
+   border-color: color-mix(in srgb, var(--si-danger) 50%, transparent);
+}
 slice-debugger .minimize-btn:active,
 slice-debugger #close-debugger:active { transform: scale(0.92); }
 
 slice-debugger .debugger-content {
    flex: 1;
+   min-height: 0;
    display: flex;
    flex-direction: column;
    overflow: hidden;
 }
 
-slice-debugger .tabs-container { border-bottom: 1px solid var(--si-border); }
+slice-debugger .tabs-container {
+   flex-shrink: 0;
+   border-bottom: 1px solid var(--si-border);
+}
 
 slice-debugger .tab-nav {
    display: flex;
-   background: var(--si-inset);
+   background: var(--si-raised);
    padding: 0 6px;
    gap: 2px;
 }
@@ -1001,13 +1163,16 @@ slice-debugger .tab-btn.active {
 
 slice-debugger .tab-content {
    flex: 1;
+   min-height: 0;
    overflow: hidden;
-   height: calc(85vh - 104px);
+   display: flex;
+   flex-direction: column;
 }
 
 slice-debugger .tab-pane {
    display: none;
-   height: 100%;
+   flex: 1;
+   min-height: 0;
    overflow-y: auto;
    overflow-x: hidden;
    padding: 16px;
@@ -1022,12 +1187,12 @@ slice-debugger .tab-pane::-webkit-scrollbar-thumb {
    border: 2px solid transparent;
    background-clip: padding-box;
 }
-slice-debugger .tab-pane::-webkit-scrollbar-thumb:hover { background: rgba(var(--si-accent-rgb), 0.4); background-clip: padding-box; }
+slice-debugger .tab-pane::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--si-accent) 40%, transparent); background-clip: padding-box; }
 
 slice-debugger .props-container {
    display: flex;
    flex-direction: column;
-   gap: 12px;
+   gap: 10px;
    margin-bottom: 16px;
 }
 
@@ -1076,16 +1241,15 @@ slice-debugger .prop-item {
    flex-direction: column;
    gap: 6px;
    padding: 12px;
-   background: var(--si-inset);
+   background: var(--si-raised);
    border: 1px solid var(--si-border);
    border-left: 2px solid transparent;
    border-radius: 10px;
-   margin-bottom: 8px;
    transition: border-color 0.18s ease, background 0.18s ease;
 }
 slice-debugger .prop-item:hover {
    border-left-color: var(--si-accent);
-   background: rgba(0, 0, 0, 0.34);
+   background: var(--si-raised-2);
 }
 
 slice-debugger .prop-header {
@@ -1095,11 +1259,21 @@ slice-debugger .prop-header {
    gap: 8px;
 }
 
+slice-debugger .prop-title {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   min-width: 0;
+}
+
 slice-debugger .prop-name {
    font-size: 12.5px;
    font-weight: 600;
    font-family: var(--si-mono);
    color: var(--si-text);
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
 }
 slice-debugger .prop-name.required::after {
    content: " *";
@@ -1115,29 +1289,32 @@ slice-debugger .prop-meta {
 slice-debugger .prop-type {
    font-size: 10px;
    padding: 2px 7px;
-   background: rgba(var(--si-accent-rgb), 0.12);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
    color: var(--si-accent);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.28);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 30%, transparent);
    border-radius: 999px;
    font-family: var(--si-mono);
    font-weight: 500;
    letter-spacing: 0.02em;
+   flex-shrink: 0;
 }
 
-slice-debugger .prop-status { font-size: 14px; line-height: 1; }
+slice-debugger .prop-status { font-size: 11px; font-weight: 600; line-height: 1; flex-shrink: 0; }
 slice-debugger .status-used { color: var(--si-success); }
 slice-debugger .status-missing { color: var(--si-danger); }
 slice-debugger .status-optional { color: var(--si-dim); }
 
-slice-debugger .prop-input { margin-top: 6px; }
+slice-debugger .prop-input { margin-top: 4px; }
 slice-debugger .input-group { position: relative; }
+slice-debugger .input-group.checkbox-group { display: flex; align-items: center; gap: 8px; }
+slice-debugger .checkbox-label { font-family: var(--si-mono); font-size: 12px; color: var(--si-text); }
 
 slice-debugger .prop-control {
    width: 100%;
    padding: 9px 34px 9px 11px;
    border: 1px solid var(--si-border);
    border-radius: 8px;
-   background: rgba(0, 0, 0, 0.35);
+   background: var(--si-surface);
    color: var(--si-text);
    font-size: 12.5px;
    font-family: var(--si-mono);
@@ -1146,12 +1323,12 @@ slice-debugger .prop-control {
 slice-debugger .prop-control::placeholder { color: var(--si-dim); }
 slice-debugger .prop-control:focus {
    outline: none;
-   border-color: rgba(var(--si-accent-rgb), 0.6);
-   box-shadow: 0 0 0 3px rgba(var(--si-accent-rgb), 0.13);
+   border-color: color-mix(in srgb, var(--si-accent) 65%, transparent);
+   box-shadow: 0 0 0 3px color-mix(in srgb, var(--si-accent) 15%, transparent);
 }
 slice-debugger .prop-control:disabled { opacity: 0.5; cursor: not-allowed; }
-slice-debugger .prop-control[readonly] { background: var(--si-raised); cursor: pointer; }
-slice-debugger .prop-control[readonly]:focus { border-color: rgba(var(--si-accent-rgb), 0.6); }
+slice-debugger .prop-control[readonly] { background: var(--si-inset); cursor: pointer; }
+slice-debugger .prop-control[readonly]:focus { border-color: color-mix(in srgb, var(--si-accent) 65%, transparent); }
 slice-debugger .prop-control[type="checkbox"] {
    width: 18px;
    height: 18px;
@@ -1166,11 +1343,12 @@ slice-debugger .edit-btn {
    right: 5px;
    top: 50%;
    transform: translateY(-50%);
-   background: rgba(var(--si-accent-rgb), 0.14);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.3);
+   background: color-mix(in srgb, var(--si-accent) 16%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 32%, transparent);
    color: var(--si-accent);
    width: 25px;
    height: 25px;
+   padding: 0;
    border-radius: 6px;
    cursor: pointer;
    font-size: 12px;
@@ -1179,7 +1357,7 @@ slice-debugger .edit-btn {
    justify-content: center;
    transition: background 0.15s ease, transform 0.15s ease;
 }
-slice-debugger .edit-btn:hover { background: rgba(var(--si-accent-rgb), 0.26); }
+slice-debugger .edit-btn:hover { background: color-mix(in srgb, var(--si-accent) 28%, transparent); }
 slice-debugger .edit-btn:active { transform: translateY(-50%) scale(0.9); }
 
 slice-debugger .default-value {
@@ -1187,6 +1365,7 @@ slice-debugger .default-value {
    color: var(--si-dim);
    font-family: var(--si-mono);
    margin-top: 2px;
+   overflow-wrap: anywhere;
 }
 
 slice-debugger .info-list { display: flex; flex-direction: column; gap: 8px; }
@@ -1224,7 +1403,7 @@ slice-debugger .actions-container { display: flex; flex-direction: column; gap: 
 slice-debugger .action-buttons { display: flex; flex-direction: column; gap: 8px; }
 
 slice-debugger .action-btn {
-   padding: 12px 16px;
+   padding: 11px 16px;
    border: 1px solid transparent;
    border-radius: 9px;
    font-size: 12.5px;
@@ -1237,14 +1416,14 @@ slice-debugger .action-btn {
    gap: 8px;
 }
 slice-debugger .action-btn:active { transform: scale(0.99); }
-slice-debugger .action-btn.primary { background: var(--si-accent); color: #0b1020; }
+slice-debugger .action-btn.primary { background: var(--si-accent); color: var(--si-accent-contrast); }
 slice-debugger .action-btn.primary:hover { filter: brightness(1.08); }
 slice-debugger .action-btn.secondary {
-   background: rgba(var(--si-accent-rgb), 0.12);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
    color: var(--si-accent);
-   border-color: rgba(var(--si-accent-rgb), 0.3);
+   border-color: color-mix(in srgb, var(--si-accent) 32%, transparent);
 }
-slice-debugger .action-btn.secondary:hover { background: rgba(var(--si-accent-rgb), 0.2); }
+slice-debugger .action-btn.secondary:hover { background: color-mix(in srgb, var(--si-accent) 22%, transparent); }
 slice-debugger .action-btn.tertiary {
    background: var(--si-raised);
    color: var(--si-text);
@@ -1255,12 +1434,11 @@ slice-debugger .action-btn.tertiary:hover { background: var(--si-raised-2); }
 slice-debugger .editor-modal {
    display: none;
    position: fixed;
-   top: 0;
-   left: 0;
-   width: 100%;
-   height: 100%;
+   inset: 0;
+   width: 100vw;
+   height: 100vh;
    background: rgba(6, 8, 14, 0.62);
-   z-index: 20000;
+   z-index: 2147483640;
    -webkit-backdrop-filter: blur(6px);
    backdrop-filter: blur(6px);
 }
@@ -1268,27 +1446,36 @@ slice-debugger .editor-modal.active {
    display: flex;
    align-items: center;
    justify-content: center;
-   animation: si-inspector-in 0.2s ease;
+   animation: si-modal-fade 0.18s ease;
+}
+
+@keyframes si-modal-fade {
+   from { opacity: 0; }
+   to   { opacity: 1; }
+}
+
+slice-debugger .editor-modal.active .modal-content {
+   animation: si-inspector-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 slice-debugger .modal-content {
    background: var(--si-surface);
+   color: var(--si-text);
    border-radius: 16px;
    width: 90%;
    max-width: 620px;
-   max-height: 80%;
+   max-height: 82vh;
    display: flex;
    flex-direction: column;
    box-shadow: 0 30px 70px -16px rgba(0, 0, 0, 0.7);
    border: 1px solid var(--si-border);
-   -webkit-backdrop-filter: blur(24px);
-   backdrop-filter: blur(24px);
+   overflow: hidden;
 }
 
 slice-debugger .modal-header {
+   flex-shrink: 0;
    padding: 15px 20px;
    background: var(--si-raised);
-   border-radius: 16px 16px 0 0;
    border-bottom: 1px solid var(--si-border);
    display: flex;
    justify-content: space-between;
@@ -1304,13 +1491,14 @@ slice-debugger .modal-header h3 {
 }
 
 slice-debugger .modal-close {
-   background: var(--si-raised);
+   background: var(--si-surface);
    border: 1px solid var(--si-border);
    font-size: 16px;
    color: var(--si-dim);
    cursor: pointer;
    width: 30px;
    height: 30px;
+   padding: 0;
    border-radius: 8px;
    display: flex;
    align-items: center;
@@ -1321,17 +1509,19 @@ slice-debugger .modal-close:hover { color: var(--si-danger); background: var(--s
 
 slice-debugger .modal-body {
    flex: 1;
+   min-height: 0;
    padding: 20px;
    display: flex;
    flex-direction: column;
-   gap: 16px;
+   gap: 14px;
    overflow: hidden;
 }
 
 slice-debugger .editor-type-selector {
+   flex-shrink: 0;
    display: flex;
    gap: 4px;
-   background: var(--si-inset);
+   background: var(--si-raised);
    padding: 4px;
    border-radius: 9px;
    border: 1px solid var(--si-border);
@@ -1351,23 +1541,24 @@ slice-debugger .type-btn {
    transition: color 0.15s ease, background 0.15s ease;
 }
 slice-debugger .type-btn.active {
-   background: rgba(var(--si-accent-rgb), 0.16);
+   background: color-mix(in srgb, var(--si-accent) 18%, transparent);
    color: var(--si-accent);
 }
 
 slice-debugger .editor-container {
    flex: 1;
-   position: relative;
    min-height: 200px;
+   position: relative;
+   display: flex;
 }
 
 slice-debugger #property-editor {
    width: 100%;
-   height: 100%;
+   flex: 1;
    border: 1px solid var(--si-border);
    border-radius: 10px;
    padding: 14px;
-   background: rgba(0, 0, 0, 0.4);
+   background: var(--si-inset);
    color: var(--si-text);
    font-family: var(--si-mono);
    font-size: 12.5px;
@@ -1378,8 +1569,8 @@ slice-debugger #property-editor {
    tab-size: 2;
 }
 slice-debugger #property-editor:focus {
-   border-color: rgba(var(--si-accent-rgb), 0.6);
-   box-shadow: 0 0 0 3px rgba(var(--si-accent-rgb), 0.13);
+   border-color: color-mix(in srgb, var(--si-accent) 65%, transparent);
+   box-shadow: 0 0 0 3px color-mix(in srgb, var(--si-accent) 15%, transparent);
 }
 
 slice-debugger .validation-message {
@@ -1393,9 +1584,9 @@ slice-debugger .validation-message {
 }
 
 slice-debugger .modal-actions {
+   flex-shrink: 0;
    padding: 15px 20px;
    background: var(--si-raised);
-   border-radius: 0 0 16px 16px;
    border-top: 1px solid var(--si-border);
    display: flex;
    gap: 12px;
@@ -1412,7 +1603,7 @@ slice-debugger .modal-btn {
    transition: background 0.15s ease, border-color 0.15s ease;
 }
 slice-debugger .modal-btn.cancel {
-   background: var(--si-raised);
+   background: var(--si-surface);
    color: var(--si-text);
    border-color: var(--si-border);
 }
@@ -1431,63 +1622,64 @@ slice-debugger .modal-btn.save:disabled { opacity: 0.45; cursor: not-allowed; fi
 function productionOnlyHtml(){
    return `
    <div id="debugger-container">
-   <div class="debugger-header">
-      <div class="header-content">
-         <div class="component-info">
-            <div class="component-icon">🔍</div>
-            <div class="component-details">
-               <div class="component-name">Component Inspector</div>
-               <div class="component-id">Ready to debug</div>
+      <div class="debugger-header">
+         <div class="header-content">
+            <div class="component-info">
+               <div class="component-icon">🔍</div>
+               <div class="component-details">
+                  <div class="component-name">Component Inspector</div>
+                  <div class="component-id">Ready to debug</div>
+               </div>
+            </div>
+            <div class="header-actions">
+               <button type="button" class="minimize-btn" title="Minimize">−</button>
+               <button type="button" id="close-debugger" title="Close">×</button>
             </div>
          </div>
-         <div class="header-actions">
-            <button class="minimize-btn" title="Minimize">−</button>
-            <button id="close-debugger" title="Close">×</button>
+      </div>
+
+      <div class="debugger-content">
+         <div class="tabs-container">
+            <div class="tab-nav">
+               <button type="button" class="tab-btn active" data-tab="props">📋 Props</button>
+               <button type="button" class="tab-btn" data-tab="info">ℹ️ Info</button>
+            </div>
+         </div>
+
+         <div class="tab-content">
+            <div class="tab-pane active" id="props-tab">
+               <div class="props-container"></div>
+               <div class="props-actions">
+                  <div class="action-buttons">
+                     <button type="button" class="action-btn primary" id="apply-changes">✅ Apply Changes</button>
+                     <button type="button" class="action-btn secondary" id="reset-values">🔄 Reset Values</button>
+                  </div>
+                  <div class="actions-note">
+                     <small>💡 Press Enter on any input to apply changes automatically</small>
+                  </div>
+               </div>
+            </div>
+
+            <div class="tab-pane" id="info-tab">
+               <div class="info-container">
+                  <div class="info-list"></div>
+               </div>
+            </div>
          </div>
       </div>
    </div>
-   
-   <div class="debugger-content">
-      <div class="tabs-container">
-         <div class="tab-nav">
-            <button class="tab-btn active" data-tab="props">📋 Props</button>
-            <button class="tab-btn" data-tab="info">ℹ️ Info</button>
-         </div>
-      </div>
-      
-      <div class="tab-content">
-         <div class="tab-pane active" id="props-tab">
-            <div class="props-container"></div>
-            <div class="props-actions">
-               <div class="action-buttons">
-                  <button class="action-btn primary" id="apply-changes">✅ Apply Changes</button>
-                  <button class="action-btn secondary" id="reset-values">🔄 Reset Values</button>
-               </div>
-               <div class="actions-note">
-                  <small>💡 Press Enter on any input to apply changes automatically</small>
-               </div>
-            </div>
-         </div>
-         
-         <div class="tab-pane" id="info-tab">
-            <div class="info-container">
-               <div class="info-list"></div>
-            </div>
-         </div>
-      </div>
-   </div>
-   
-   <!-- Modal para editar objetos/funciones -->
+
+   <!-- Modal sibling outside #debugger-container so backdrop-filter/overflow never traps position:fixed -->
    <div class="editor-modal" id="editor-modal">
       <div class="modal-content">
          <div class="modal-header">
             <h3 id="modal-title">Edit Property</h3>
-            <button class="modal-close" id="modal-close">×</button>
+            <button type="button" class="modal-close" id="modal-close">×</button>
          </div>
          <div class="modal-body">
             <div class="editor-type-selector">
-               <button class="type-btn active" data-type="json">📋 JSON</button>
-               <button class="type-btn" data-type="function">⚡ Function</button>
+               <button type="button" class="type-btn active" data-type="json">📋 JSON</button>
+               <button type="button" class="type-btn" data-type="function">⚡ Function</button>
             </div>
             <div class="editor-container">
                <textarea id="property-editor" spellcheck="false"></textarea>
@@ -1497,10 +1689,9 @@ function productionOnlyHtml(){
             </div>
          </div>
          <div class="modal-actions">
-            <button class="modal-btn cancel" id="modal-cancel">Cancel</button>
-            <button class="modal-btn save" id="modal-save">Save Changes</button>
+            <button type="button" class="modal-btn cancel" id="modal-cancel">Cancel</button>
+            <button type="button" class="modal-btn save" id="modal-save">Save Changes</button>
          </div>
       </div>
-   </div>
-</div>`
+   </div>`
 }

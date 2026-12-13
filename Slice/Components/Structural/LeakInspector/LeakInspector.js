@@ -14,6 +14,7 @@ export default class LeakInspector extends HTMLElement {
       super();
       this.isOpen = false;
       this._autoRefreshTimer = null;
+      this._dragCleanup = null;
    }
 
    async init() {
@@ -22,7 +23,6 @@ export default class LeakInspector extends HTMLElement {
       this.cacheElements();
       this.bindEvents();
       this.makeDraggable();
-      this.render();
    }
 
    toggle() {
@@ -32,6 +32,7 @@ export default class LeakInspector extends HTMLElement {
    open() {
       this.isOpen = true;
       this.container.classList.add('active');
+      slice._bringDevPanelToFront?.(this.container);
       this._startAutoRefresh();
       this.render();
    }
@@ -40,6 +41,14 @@ export default class LeakInspector extends HTMLElement {
       this.isOpen = false;
       this.container.classList.remove('active');
       this._stopAutoRefresh();
+   }
+
+   disconnectedCallback() {
+      this._stopAutoRefresh();
+      if (this._dragCleanup) {
+         this._dragCleanup();
+         this._dragCleanup = null;
+      }
    }
 
    _startAutoRefresh() {
@@ -69,12 +78,17 @@ export default class LeakInspector extends HTMLElement {
    }
 
    bindEvents() {
+      this.container.addEventListener('mousedown', () => {
+         slice._bringDevPanelToFront?.(this.container);
+      });
       this.refreshButton.addEventListener('click', () => this.render());
       this.closeButton.addEventListener('click', () => this.close());
       // Per-orphan Destroy (event delegation).
       this.list.addEventListener('click', (event) => {
          const button = event.target.closest('[data-destroy]');
          if (!button) return;
+         event.preventDefault();
+         event.stopPropagation();
          const sliceId = button.getAttribute('data-destroy');
          const component = slice.controller.activeComponents.get(sliceId);
          if (component) {
@@ -90,6 +104,11 @@ export default class LeakInspector extends HTMLElement {
          this.list.textContent = 'Controller not available.';
          return;
       }
+
+      const openIds = new Set(
+         [...this.list.querySelectorAll('details.leak-row[open]')].map((d) => d.dataset.sliceId)
+      );
+      const prevScrollTop = this.list.scrollTop;
 
       controller.sampleComponentGrowth();
       const orphans = controller.findOrphans();
@@ -108,8 +127,9 @@ export default class LeakInspector extends HTMLElement {
 
       this.list.innerHTML = orphans.map((orphan) => {
          const path = orphan.retainPath.map((p) => this.escapeHtml(p)).join(' ◂ ');
+         const openAttr = openIds.has(orphan.sliceId) ? ' open' : '';
          return `
-            <details class="leak-row">
+            <details class="leak-row" data-slice-id="${this.escapeHtml(orphan.sliceId)}"${openAttr}>
                <summary>
                   <div class="leak-name">${this.escapeHtml(orphan.name)}</div>
                   <div class="leak-actions-row">
@@ -124,6 +144,8 @@ export default class LeakInspector extends HTMLElement {
             </details>
          `;
       }).join('');
+
+      this.list.scrollTop = prevScrollTop;
    }
 
    makeDraggable() {
@@ -132,36 +154,47 @@ export default class LeakInspector extends HTMLElement {
       let isDragging = false;
       this.header.style.cursor = 'grab';
 
-      this.header.addEventListener('mousedown', (event) => {
+      const onDown = (event) => {
          if (event.target.closest('.btn')) return;
          isDragging = true;
          offset.x = event.clientX - this.container.getBoundingClientRect().left;
          offset.y = event.clientY - this.container.getBoundingClientRect().top;
          this.header.style.cursor = 'grabbing';
-      });
-      document.addEventListener('mousemove', (event) => {
+      };
+      const onMove = (event) => {
          if (!isDragging) return;
          const rect = this.container.getBoundingClientRect();
-         const x = Math.min(Math.max(event.clientX - offset.x, 0), window.innerWidth - rect.width);
-         const y = Math.min(Math.max(event.clientY - offset.y, 0), window.innerHeight - rect.height);
+         const maxX = Math.max(0, window.innerWidth - rect.width);
+         const maxY = Math.max(0, window.innerHeight - rect.height);
+         const x = Math.min(Math.max(event.clientX - offset.x, 0), maxX);
+         const y = Math.min(Math.max(event.clientY - offset.y, 0), maxY);
          this.container.style.left = `${x}px`;
          this.container.style.top = `${y}px`;
          this.container.style.right = 'auto';
          this.container.style.bottom = 'auto';
-      });
-      document.addEventListener('mouseup', () => {
+      };
+      const onUp = () => {
          if (!isDragging) return;
          isDragging = false;
          this.header.style.cursor = 'grab';
-      });
+      };
+      this.header.addEventListener('mousedown', onDown);
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      this._dragCleanup = () => {
+         this.header.removeEventListener('mousedown', onDown);
+         document.removeEventListener('mousemove', onMove);
+         document.removeEventListener('mouseup', onUp);
+      };
    }
 
    escapeHtml(value) {
-      return String(value)
+      return String(value ?? '')
          .replace(/&/g, '&amp;')
          .replace(/</g, '&lt;')
          .replace(/>/g, '&gt;')
-         .replace(/"/g, '&quot;');
+         .replace(/"/g, '&quot;')
+         .replace(/'/g, '&#39;');
    }
 
    renderTemplate() {
@@ -192,11 +225,10 @@ export default class LeakInspector extends HTMLElement {
       return `
 slice-leak-inspector {
    --li-accent: var(--danger-color, #ff6b6b);
-   --li-accent-rgb: 255, 107, 107;
-   --li-surface: var(--primary-background-color, rgba(17, 19, 28, 0.86));
-   --li-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.035));
-   --li-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.06));
-   --li-border: var(--medium-color, rgba(255, 255, 255, 0.09));
+   --li-surface: var(--primary-background-color, rgba(17, 19, 28, 0.94));
+   --li-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+   --li-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.07));
+   --li-border: var(--medium-color, rgba(255, 255, 255, 0.12));
    --li-text: var(--font-primary-color, #e8eaf2);
    --li-dim: var(--font-secondary-color, #888fa6);
    --li-warn: var(--warning-color, #f5b14c);
@@ -205,19 +237,19 @@ slice-leak-inspector {
 
 slice-leak-inspector #leak-inspector {
    position: fixed;
-   bottom: 20px;
+   top: 20px;
    left: 20px;
    width: min(380px, calc(100vw - 40px));
    max-height: 64vh;
    background: var(--li-surface);
    border: 1px solid var(--li-border);
    border-radius: 14px;
-   box-shadow: 0 24px 60px -12px rgba(0,0,0,0.55), 0 0 38px -18px rgba(var(--li-accent-rgb), 0.5);
+   box-shadow: 0 24px 60px -12px rgba(0,0,0,0.45), 0 0 38px -18px color-mix(in srgb, var(--li-accent) 45%, transparent);
    -webkit-backdrop-filter: blur(22px) saturate(1.3);
    backdrop-filter: blur(22px) saturate(1.3);
    display: none;
    flex-direction: column;
-   z-index: 10001;
+   z-index: 2147483500;
    overflow: hidden;
    color: var(--li-text);
    font-family: var(--li-mono);
@@ -234,51 +266,54 @@ slice-leak-inspector #leak-inspector::before {
 }
 
 slice-leak-inspector .leak-header {
+   flex-shrink: 0;
    display: flex; justify-content: space-between; align-items: center;
    padding: 12px 14px;
-   background: radial-gradient(120% 140% at 0% 0%, rgba(var(--li-accent-rgb), 0.1), transparent 60%), var(--li-raised);
+   background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--li-accent) 12%, transparent), transparent 60%), var(--li-raised);
    border-bottom: 1px solid var(--li-border); user-select: none;
 }
 slice-leak-inspector .brand { display: flex; align-items: center; gap: 9px; }
 slice-leak-inspector .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--li-accent); animation: li-pulse 2.4s ease-out infinite; }
-@keyframes li-pulse { 0% { box-shadow: 0 0 0 0 rgba(var(--li-accent-rgb), 0.55); } 70% { box-shadow: 0 0 0 7px rgba(var(--li-accent-rgb), 0); } 100% { box-shadow: 0 0 0 0 rgba(var(--li-accent-rgb), 0); } }
+@keyframes li-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--li-accent) 55%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 slice-leak-inspector .glyph { color: var(--li-accent); font-size: 12px; }
 slice-leak-inspector .title { font-weight: 600; font-size: 11px; letter-spacing: 0.16em; color: var(--li-text); }
 slice-leak-inspector .actions { display: flex; gap: 6px; }
 slice-leak-inspector .btn {
-   width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+   width: 26px; height: 26px; padding: 0; margin: 0; font-family: inherit;
+   display: flex; align-items: center; justify-content: center;
    border-radius: 7px; border: 1px solid var(--li-border); background: var(--li-raised);
    color: var(--li-dim); cursor: pointer; font-size: 13px; line-height: 1;
    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
-slice-leak-inspector .btn:hover { color: var(--li-text); background: var(--li-raised-2); border-color: rgba(var(--li-accent-rgb), 0.5); }
+slice-leak-inspector .btn:hover { color: var(--li-text); background: var(--li-raised-2); border-color: color-mix(in srgb, var(--li-accent) 50%, transparent); }
 slice-leak-inspector .btn:active { transform: scale(0.92); }
 
 slice-leak-inspector .leak-stats {
+   flex-shrink: 0;
    display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--li-border); background: var(--li-raised);
 }
-slice-leak-inspector .stat { flex: 1; display: flex; flex-direction: column; gap: 3px; align-items: center; padding: 6px 4px; border-radius: 8px; background: rgba(0,0,0,0.18); border: 1px solid var(--li-border); }
+slice-leak-inspector .stat { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; align-items: center; padding: 7px 6px; border-radius: 8px; background: var(--li-surface); border: 1px solid var(--li-border); }
 slice-leak-inspector .stat-label { font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--li-dim); }
-slice-leak-inspector .stat-value { font-size: 16px; font-weight: 700; color: var(--li-text); }
+slice-leak-inspector .stat-value { font-size: 14px; font-weight: 700; color: var(--li-text); white-space: nowrap; }
 slice-leak-inspector .stat-value.danger { color: var(--li-accent); }
 slice-leak-inspector .stat-value.warn { color: var(--li-warn); }
 
-slice-leak-inspector .leak-list { padding: 10px 12px 12px; overflow: auto; display: flex; flex-direction: column; gap: 7px; }
+slice-leak-inspector .leak-list { flex: 1; min-height: 0; padding: 10px 12px 12px; overflow: auto; display: flex; flex-direction: column; gap: 7px; }
 slice-leak-inspector .leak-list::-webkit-scrollbar { width: 8px; }
-slice-leak-inspector .leak-list::-webkit-scrollbar-thumb { background: var(--li-raised-2); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+slice-leak-inspector .leak-list::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--li-border) 55%, transparent); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
 
-slice-leak-inspector .leak-row { display: block; padding: 9px 11px; background: var(--li-raised); border-radius: 9px; border: 1px solid var(--li-border); border-left: 2px solid var(--li-accent); }
+slice-leak-inspector .leak-row { flex-shrink: 0; display: block; padding: 9px 11px; background: var(--li-raised); border-radius: 9px; border: 1px solid var(--li-border); border-left: 2px solid var(--li-accent); }
 slice-leak-inspector .leak-row summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none; }
 slice-leak-inspector .leak-row summary::-webkit-details-marker { display: none; }
-slice-leak-inspector .leak-name { font-family: var(--li-mono); font-size: 12px; font-weight: 600; color: var(--li-text); }
-slice-leak-inspector .leak-actions-row { display: flex; align-items: center; gap: 8px; }
+slice-leak-inspector .leak-name { font-family: var(--li-mono); font-size: 12px; font-weight: 600; color: var(--li-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+slice-leak-inspector .leak-actions-row { flex-shrink: 0; display: flex; align-items: center; gap: 8px; }
 slice-leak-inspector .leak-id { font-size: 10px; color: var(--li-dim); }
 slice-leak-inspector .leak-destroy {
    all: unset; cursor: pointer; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase;
    padding: 2px 8px; border-radius: 999px; color: var(--li-accent);
-   background: rgba(var(--li-accent-rgb), 0.12); border: 1px solid rgba(var(--li-accent-rgb), 0.3);
+   background: color-mix(in srgb, var(--li-accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--li-accent) 30%, transparent);
 }
-slice-leak-inspector .leak-destroy:hover { background: rgba(var(--li-accent-rgb), 0.22); }
+slice-leak-inspector .leak-destroy:hover { background: color-mix(in srgb, var(--li-accent) 22%, transparent); }
 slice-leak-inspector .leak-detail { margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--li-border); display: flex; flex-direction: column; gap: 6px; }
 slice-leak-inspector .leak-reason { font-size: 11px; color: var(--li-dim); }
 slice-leak-inspector .leak-path { font-family: var(--li-mono); font-size: 10.5px; color: var(--li-text); word-break: break-word; }

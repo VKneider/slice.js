@@ -13,7 +13,11 @@ export default class TranslatorDebugger extends HTMLElement {
       super();
       this.isOpen = false;
       this._changeSubscription = null;
+      this._routeSubscription = null;
+      this._windowChangeHandler = null;
+      this._windowRouteHandler = null;
       this._renderTimer = null;
+      this._dragCleanup = null;
    }
 
    async init() {
@@ -27,14 +31,14 @@ export default class TranslatorDebugger extends HTMLElement {
    }
 
    toggle() {
-      this.isOpen = !this.isOpen;
-      this.container.classList.toggle('active', this.isOpen);
-      if (this.isOpen) this.render();
+      this.isOpen ? this.close() : this.open();
    }
 
    open() {
       this.isOpen = true;
       this.container.classList.add('active');
+      slice._bringDevPanelToFront?.(this.container);
+      this._subscribe();
       this.render();
    }
 
@@ -47,12 +51,44 @@ export default class TranslatorDebugger extends HTMLElement {
       if (this._changeSubscription && slice.events?.unsubscribe) {
          slice.events.unsubscribe('translator:change', this._changeSubscription);
       }
+      if (this._routeSubscription && slice.events?.unsubscribe) {
+         slice.events.unsubscribe('router:change', this._routeSubscription);
+      }
+      if (this._windowChangeHandler) {
+         window.removeEventListener('translator:change', this._windowChangeHandler);
+         this._windowChangeHandler = null;
+      }
+      if (this._windowRouteHandler) {
+         window.removeEventListener('router:change', this._windowRouteHandler);
+         this._windowRouteHandler = null;
+      }
+      if (this._renderTimer) {
+         clearTimeout(this._renderTimer);
+         this._renderTimer = null;
+      }
+      if (this._dragCleanup) {
+         this._dragCleanup();
+         this._dragCleanup = null;
+      }
       this._changeSubscription = null;
+      this._routeSubscription = null;
    }
 
    _subscribe() {
-      if (this._changeSubscription || typeof slice.events?.subscribe !== 'function') return;
-      this._changeSubscription = slice.events.subscribe('translator:change', () => this._scheduleRender());
+      if (!this._changeSubscription && typeof slice.events?.subscribe === 'function') {
+         this._changeSubscription = slice.events.subscribe('translator:change', () => this._scheduleRender());
+      }
+      if (!this._routeSubscription && typeof slice.events?.subscribe === 'function') {
+         this._routeSubscription = slice.events.subscribe('router:change', () => this._scheduleRender());
+      }
+      if (!this._windowChangeHandler) {
+         this._windowChangeHandler = () => this._scheduleRender();
+         window.addEventListener('translator:change', this._windowChangeHandler);
+      }
+      if (!this._windowRouteHandler) {
+         this._windowRouteHandler = () => this._scheduleRender();
+         window.addEventListener('router:change', this._windowRouteHandler);
+      }
    }
 
    _scheduleRender() {
@@ -76,6 +112,9 @@ export default class TranslatorDebugger extends HTMLElement {
    }
 
    bindEvents() {
+      this.container.addEventListener('mousedown', () => {
+         slice._bringDevPanelToFront?.(this.container);
+      });
       this.refreshButton.addEventListener('click', () => this.render());
       this.closeButton.addEventListener('click', () => this.close());
       this.showKeysInput.addEventListener('change', (event) => {
@@ -105,32 +144,41 @@ export default class TranslatorDebugger extends HTMLElement {
 
       this.header.style.cursor = 'grab';
 
-      this.header.addEventListener('mousedown', (event) => {
+      const onDown = (event) => {
          if (event.target.closest('.btn')) return;
          isDragging = true;
          offset.x = event.clientX - this.container.getBoundingClientRect().left;
          offset.y = event.clientY - this.container.getBoundingClientRect().top;
          this.header.style.cursor = 'grabbing';
-      });
+      };
 
-      document.addEventListener('mousemove', (event) => {
+      const onMove = (event) => {
          if (!isDragging) return;
          const rect = this.container.getBoundingClientRect();
-         const maxX = window.innerWidth - rect.width;
-         const maxY = window.innerHeight - rect.height;
+         const maxX = Math.max(0, window.innerWidth - rect.width);
+         const maxY = Math.max(0, window.innerHeight - rect.height);
          const x = Math.min(Math.max(event.clientX - offset.x, 0), maxX);
          const y = Math.min(Math.max(event.clientY - offset.y, 0), maxY);
          this.container.style.left = `${x}px`;
          this.container.style.top = `${y}px`;
          this.container.style.right = 'auto';
          this.container.style.bottom = 'auto';
-      });
+      };
 
-      document.addEventListener('mouseup', () => {
+      const onUp = () => {
          if (!isDragging) return;
          isDragging = false;
          this.header.style.cursor = 'grab';
-      });
+      };
+
+      this.header.addEventListener('mousedown', onDown);
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      this._dragCleanup = () => {
+         this.header.removeEventListener('mousedown', onDown);
+         document.removeEventListener('mousemove', onMove);
+         document.removeEventListener('mouseup', onUp);
+      };
    }
 
    render() {
@@ -256,11 +304,10 @@ export default class TranslatorDebugger extends HTMLElement {
    token reads the framework theme variable, with the instrument value as fallback. */
 slice-translator-debugger {
    --si-accent: var(--primary-color, #6ee7ff);
-   --si-accent-rgb: var(--primary-color-rgb, 110, 231, 255);
-   --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.86));
-   --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.035));
-   --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.06));
-   --si-border: var(--medium-color, rgba(255, 255, 255, 0.09));
+   --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.94));
+   --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+   --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.07));
+   --si-border: var(--medium-color, rgba(255, 255, 255, 0.12));
    --si-text: var(--font-primary-color, #e8eaf2);
    --si-dim: var(--font-secondary-color, #888fa6);
    --si-danger: var(--danger-color, #ff6b6b);
@@ -270,7 +317,7 @@ slice-translator-debugger {
 
 slice-translator-debugger #translator-debugger {
    position: fixed;
-   bottom: 20px;
+   top: 20px;
    right: 20px;
    width: min(430px, calc(100vw - 40px));
    max-height: 64vh;
@@ -278,14 +325,13 @@ slice-translator-debugger #translator-debugger {
    border: 1px solid var(--si-border);
    border-radius: 14px;
    box-shadow:
-      0 24px 60px -12px rgba(0, 0, 0, 0.55),
-      0 0 0 1px rgba(0, 0, 0, 0.2),
-      0 0 38px -18px rgba(var(--si-accent-rgb), 0.55);
+      0 24px 60px -12px rgba(0, 0, 0, 0.45),
+      0 0 38px -18px color-mix(in srgb, var(--si-accent) 45%, transparent);
    -webkit-backdrop-filter: blur(22px) saturate(1.3);
    backdrop-filter: blur(22px) saturate(1.3);
    display: none;
    flex-direction: column;
-   z-index: 10002;
+   z-index: 2147483500;
    overflow: hidden;
    color: var(--si-text);
    font-family: var(--si-mono);
@@ -314,12 +360,13 @@ slice-translator-debugger #translator-debugger::before {
 }
 
 slice-translator-debugger .translator-header {
+   flex-shrink: 0;
    display: flex;
    justify-content: space-between;
    align-items: center;
    padding: 12px 14px;
    background:
-      radial-gradient(120% 140% at 0% 0%, rgba(var(--si-accent-rgb), 0.10), transparent 60%),
+      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--si-accent) 12%, transparent), transparent 60%),
       var(--si-raised);
    border-bottom: 1px solid var(--si-border);
    user-select: none;
@@ -335,9 +382,9 @@ slice-translator-debugger .status-dot {
 }
 
 @keyframes si-pulse-tr {
-   0%   { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0.55); }
-   70%  { box-shadow: 0 0 0 7px rgba(var(--si-accent-rgb), 0); }
-   100% { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0); }
+   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--si-accent) 55%, transparent); }
+   70%  { box-shadow: 0 0 0 7px transparent; }
+   100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 slice-translator-debugger .glyph { color: var(--si-accent); font-size: 12px; opacity: 0.9; }
@@ -352,7 +399,7 @@ slice-translator-debugger .title {
 slice-translator-debugger .actions { display: flex; gap: 6px; }
 
 slice-translator-debugger .btn {
-   width: 26px; height: 26px;
+   width: 26px; height: 26px; padding: 0; margin: 0; font-family: inherit;
    display: flex; align-items: center; justify-content: center;
    border-radius: 7px;
    border: 1px solid var(--si-border);
@@ -366,13 +413,15 @@ slice-translator-debugger .btn {
 slice-translator-debugger .btn:hover {
    color: var(--si-text);
    background: var(--si-raised-2);
-   border-color: rgba(var(--si-accent-rgb), 0.5);
+   border-color: color-mix(in srgb, var(--si-accent) 50%, transparent);
 }
 slice-translator-debugger .btn:active { transform: scale(0.92); }
 
 slice-translator-debugger .translator-toolbar {
+   flex-shrink: 0;
    display: flex;
-   gap: 9px;
+   flex-wrap: wrap;
+   gap: 8px;
    align-items: center;
    padding: 10px 12px;
    border-bottom: 1px solid var(--si-border);
@@ -381,8 +430,8 @@ slice-translator-debugger .translator-toolbar {
 slice-translator-debugger .pill {
    padding: 3px 9px;
    border-radius: 999px;
-   background: rgba(var(--si-accent-rgb), 0.12);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.28);
+   background: color-mix(in srgb, var(--si-accent) 12%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 28%, transparent);
    color: var(--si-accent);
    font-size: 11px;
    font-weight: 600;
@@ -390,10 +439,11 @@ slice-translator-debugger .pill {
    letter-spacing: 0.08em;
 }
 
-slice-translator-debugger .locales { display: flex; gap: 4px; }
+slice-translator-debugger .locales { display: flex; flex-wrap: wrap; gap: 4px; }
 
 slice-translator-debugger .locale {
    padding: 3px 8px;
+   margin: 0;
    border-radius: 7px;
    border: 1px solid var(--si-border);
    background: var(--si-raised);
@@ -406,8 +456,8 @@ slice-translator-debugger .locale {
 slice-translator-debugger .locale:hover { color: var(--si-text); background: var(--si-raised-2); }
 slice-translator-debugger .locale.active {
    color: var(--si-accent);
-   border-color: rgba(var(--si-accent-rgb), 0.5);
-   background: rgba(var(--si-accent-rgb), 0.12);
+   border-color: color-mix(in srgb, var(--si-accent) 50%, transparent);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
 }
 
 slice-translator-debugger .keys-toggle {
@@ -426,6 +476,7 @@ slice-translator-debugger .count { font-size: 11px; color: var(--si-dim); white-
 slice-translator-debugger .count span { color: var(--si-danger); font-weight: 600; }
 
 slice-translator-debugger .translator-meta {
+   flex-shrink: 0;
    padding: 8px 13px;
    border-bottom: 1px solid var(--si-border);
    color: var(--si-dim);
@@ -434,6 +485,8 @@ slice-translator-debugger .translator-meta {
 }
 
 slice-translator-debugger .translator-list {
+   flex: 1;
+   min-height: 0;
    padding: 10px 12px 12px;
    overflow: auto;
    display: flex;
@@ -442,13 +495,14 @@ slice-translator-debugger .translator-list {
 }
 slice-translator-debugger .translator-list::-webkit-scrollbar { width: 8px; }
 slice-translator-debugger .translator-list::-webkit-scrollbar-thumb {
-   background: var(--si-raised-2);
+   background: color-mix(in srgb, var(--si-border) 55%, transparent);
    border-radius: 8px;
    border: 2px solid transparent;
    background-clip: padding-box;
 }
 
 slice-translator-debugger .key-row {
+   flex-shrink: 0;
    display: flex;
    align-items: center;
    gap: 8px;
@@ -463,16 +517,21 @@ slice-translator-debugger .key-row.missing { border-left-color: var(--si-danger)
 slice-translator-debugger .key-row.fallback { border-left-color: var(--si-success); }
 
 slice-translator-debugger .key {
+   flex: 1;
+   min-width: 0;
    color: var(--si-text);
    font-family: var(--si-mono);
+   background: transparent;
+   padding: 0;
    overflow: hidden;
    text-overflow: ellipsis;
    white-space: nowrap;
 }
 
-slice-translator-debugger .where { color: var(--si-dim); font-size: 10px; }
+slice-translator-debugger .where { flex-shrink: 0; color: var(--si-dim); font-size: 10px; }
 
 slice-translator-debugger .tag {
+   flex-shrink: 0;
    margin-left: auto;
    padding: 1px 7px;
    border-radius: 999px;
@@ -483,13 +542,13 @@ slice-translator-debugger .tag {
 }
 slice-translator-debugger .key-row.missing .tag {
    color: var(--si-danger);
-   background: rgba(255, 107, 107, 0.12);
-   border: 1px solid rgba(255, 107, 107, 0.28);
+   background: color-mix(in srgb, var(--si-danger) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-danger) 30%, transparent);
 }
 slice-translator-debugger .key-row.fallback .tag {
    color: var(--si-success);
-   background: rgba(70, 211, 154, 0.12);
-   border: 1px solid rgba(70, 211, 154, 0.28);
+   background: color-mix(in srgb, var(--si-success) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-success) 30%, transparent);
 }
 
 slice-translator-debugger .empty {

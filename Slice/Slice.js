@@ -625,46 +625,6 @@ async function init() {
    window.slice.translator = new TranslatorModule(sliceConfig.translator);
    const translatorReady = window.slice.translator.init();
 
-    if (sliceConfig.debugger.enabled) {
-        const DebuggerModule = window.slice.frameworkClasses?.Debugger
-           || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Debugger/Debugger.js`);
-        window.slice.debugger = new DebuggerModule();
-       await window.slice.debugger.enableDebugMode();
-       document.body.appendChild(window.slice.debugger);
-   }
-
-     if (sliceConfig.events?.ui?.enabled) {
-        const EventsDebuggerModule = window.slice.frameworkClasses?.EventManagerDebugger
-           || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/EventManager/EventManagerDebugger.js`);
-        window.slice.eventsDebugger = new EventsDebuggerModule();
-       await window.slice.eventsDebugger.init();
-       document.body.appendChild(window.slice.eventsDebugger);
-    }
-
-     if (sliceConfig.context?.ui?.enabled) {
-        const ContextDebuggerModule = window.slice.frameworkClasses?.ContextManagerDebugger
-           || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/ContextManager/ContextManagerDebugger.js`);
-        window.slice.contextDebugger = new ContextDebuggerModule();
-       await window.slice.contextDebugger.init();
-       document.body.appendChild(window.slice.contextDebugger);
-    }
-
-     if (sliceConfig.translator?.ui?.enabled) {
-        const TranslatorDebuggerModule = window.slice.frameworkClasses?.TranslatorDebugger
-           || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Translator/TranslatorDebugger.js`);
-        window.slice.translatorDebugger = new TranslatorDebuggerModule();
-        await window.slice.translatorDebugger.init();
-        document.body.appendChild(window.slice.translatorDebugger);
-     }
-
-     if (sliceConfig.debugger?.leakInspector?.enabled && !window.slice.isProduction()) {
-        const LeakInspectorModule = window.slice.frameworkClasses?.LeakInspector
-           || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/LeakInspector/LeakInspector.js`);
-        window.slice.leakInspector = new LeakInspectorModule();
-       await window.slice.leakInspector.init();
-       document.body.appendChild(window.slice.leakInspector);
-    }
-
     // ContextManager delivers setState → watch through EventManager, so context
     // reactivity requires events. We don't auto-enable events (in a production
     // build EventManager is only bundled when events.enabled was true, so it may
@@ -695,6 +655,8 @@ async function init() {
          register: () => window.slice.events,
          loadGraph: () => window.slice.events,
          isDeclared: () => false,
+         startRecording: () => {},
+         stopRecording: () => {},
          bind: () => ({
             subscribe: () => null,
             subscribeOnce: () => null,
@@ -721,6 +683,7 @@ async function init() {
          create: () => false,
          getState: () => null,
          setState: () => {},
+         patch: () => {},
          watch: () => null,
          has: () => false,
          destroy: () => false,
@@ -729,28 +692,84 @@ async function init() {
       window.slice.logger.logError('Slice', 'ContextManager disabled');
    }
 
-      if (sliceConfig.logger?.ui?.enabled) {
-         const LogViewerModule = window.slice.frameworkClasses?.LogViewer
-            || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Logger/LogViewer/LogViewer.js`);
-         const logViewer = new LogViewerModule();
-         window.slice.logViewer = logViewer;
-         await logViewer.init();
-         logViewer.style.display = 'none';
-         document.body.appendChild(logViewer);
-      }
+   // Shared z-index focus manager for dev instrument panels (above Toast/Loading).
+   let devPanelZIndex = 2147483500;
+   window.slice._bringDevPanelToFront = (element) => {
+      if (!element || !element.style) return;
+      devPanelZIndex += 1;
+      element.style.zIndex = String(devPanelZIndex);
+   };
 
-     if (sliceConfig.loading.enabled) {
-       const loading = await window.slice.build('Loading', {});
-       window.slice.loading = loading;
+   // Dev-only Structural UI panels: initialized AFTER events/context/translator exist,
+   // and never mounted in production mode.
+   const isDev = !window.slice.isProduction();
+
+   if (isDev && sliceConfig.debugger?.enabled) {
+      const DebuggerModule = window.slice.frameworkClasses?.Debugger
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Debugger/Debugger.js`);
+      window.slice.debugger = new DebuggerModule();
+      await window.slice.debugger.enableDebugMode();
+      document.body.appendChild(window.slice.debugger);
+   }
+
+   if (isDev && sliceConfig.events?.ui?.enabled) {
+      const EventsDebuggerModule = window.slice.frameworkClasses?.EventManagerDebugger
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/EventManager/EventManagerDebugger.js`);
+      window.slice.eventsDebugger = new EventsDebuggerModule();
+      await window.slice.eventsDebugger.init();
+      document.body.appendChild(window.slice.eventsDebugger);
+   }
+
+   if (isDev && sliceConfig.context?.ui?.enabled) {
+      const ContextDebuggerModule = window.slice.frameworkClasses?.ContextManagerDebugger
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/ContextManager/ContextManagerDebugger.js`);
+      window.slice.contextDebugger = new ContextDebuggerModule();
+      await window.slice.contextDebugger.init();
+      document.body.appendChild(window.slice.contextDebugger);
+   }
+
+   if (isDev && sliceConfig.translator?.ui?.enabled) {
+      const TranslatorDebuggerModule = window.slice.frameworkClasses?.TranslatorDebugger
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Translator/TranslatorDebugger.js`);
+      window.slice.translatorDebugger = new TranslatorDebuggerModule();
+      await window.slice.translatorDebugger.init();
+      document.body.appendChild(window.slice.translatorDebugger);
+   }
+
+   if (isDev && sliceConfig.debugger?.leakInspector?.enabled) {
+      const LeakInspectorModule = window.slice.frameworkClasses?.LeakInspector
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/LeakInspector/LeakInspector.js`);
+      window.slice.leakInspector = new LeakInspectorModule();
+      await window.slice.leakInspector.init();
+      document.body.appendChild(window.slice.leakInspector);
+   }
+
+   if (isDev && sliceConfig.logger?.ui?.enabled) {
+      const LogViewerModule = window.slice.frameworkClasses?.LogViewer
+         || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Logger/LogViewer/LogViewer.js`);
+      const logViewer = new LogViewerModule();
+      window.slice.logViewer = logViewer;
+      await logViewer.init();
+      logViewer.style.display = 'none';
+      document.body.appendChild(logViewer);
+   }
+
+   if (sliceConfig.loading?.enabled) {
+      const loading = await window.slice.build('Loading', {});
+      window.slice.loading = loading;
+      if (loading) {
+         // App-level route overlay sits detached between transitions; mark cached so LeakInspector never flags it.
+         loading.__sliceCached = true;
+      }
       if (typeof loading?.start === 'function') {
          loading.start();
       }
-    }
+   }
 
    const stylesInitPromise = window.slice.stylesManager.init();
    const routesModulePromise = import(slice.paths.routesFile);
 
-   if (sliceConfig.events?.ui?.shortcut || sliceConfig.context?.ui?.shortcut || sliceConfig.translator?.ui?.shortcut || sliceConfig.logger?.ui?.shortcut || sliceConfig.debugger?.leakInspector?.shortcut) {
+   if (isDev && (sliceConfig.events?.ui?.shortcut || sliceConfig.context?.ui?.shortcut || sliceConfig.translator?.ui?.shortcut || sliceConfig.logger?.ui?.shortcut || sliceConfig.debugger?.leakInspector?.shortcut)) {
       const normalize = (value) => {
          if (typeof value !== 'string') return '';
          const order = ['ctrl', 'alt', 'shift', 'meta'];
@@ -767,7 +786,15 @@ async function init() {
          if (event.altKey) parts.push('alt');
          if (event.shiftKey) parts.push('shift');
          if (event.metaKey) parts.push('meta');
-         const key = event.key?.toLowerCase();
+         let key = '';
+         // On macOS / non-Latin keyboards, Alt+Shift+Letter alters event.key; fall back to physical KeyX/DigitN code.
+         if (event.code && /^Key[A-Z]$/.test(event.code)) {
+            key = event.code.slice(3).toLowerCase();
+         } else if (event.code && /^Digit[0-9]$/.test(event.code)) {
+            key = event.code.slice(5);
+         } else {
+            key = event.key?.toLowerCase() || '';
+         }
          if (key && !['control', 'shift', 'alt', 'meta'].includes(key)) {
             parts.push(key);
          }
@@ -793,7 +820,7 @@ async function init() {
       document.addEventListener('keydown', (event) => {
          if (event.repeat) return;
          const target = event.target;
-         if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+         if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
          const key = toKey(event);
          if (!key || !handlers[key]) return;
          event.preventDefault();
@@ -803,6 +830,9 @@ async function init() {
 
    // The first route renders with its dictionaries loaded (no keys on the first paint).
    const [, routesModule] = await Promise.all([stylesInitPromise, routesModulePromise, translatorReady]);
+   if (window.slice.translatorDebugger?.isOpen) {
+      window.slice.translatorDebugger.render();
+   }
    const routes = routesModule.default;
     const RouterModule = window.slice.frameworkClasses?.Router
        || await window.slice.getClass(`${slice.paths.structuralComponentFolderPath}/Router/Router.js`);

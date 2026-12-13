@@ -44,30 +44,30 @@
          </div>
       </div>
    </div>
-   
-   <!-- Modal para editar objetos/funciones -->
-   <div class="editor-modal" id="editor-modal">
-      <div class="modal-content">
-         <div class="modal-header">
-            <h3 id="modal-title">Edit Property</h3>
-            <button class="modal-close" id="modal-close">×</button>
+</div>
+
+<!-- Modal sibling outside #debugger-container so backdrop-filter/overflow never traps position:fixed -->
+<div class="editor-modal" id="editor-modal">
+   <div class="modal-content">
+      <div class="modal-header">
+         <h3 id="modal-title">Edit Property</h3>
+         <button type="button" class="modal-close" id="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+         <div class="editor-type-selector">
+            <button type="button" class="type-btn active" data-type="json">📋 JSON</button>
+            <button type="button" class="type-btn" data-type="function">⚡ Function</button>
          </div>
-         <div class="modal-body">
-            <div class="editor-type-selector">
-               <button class="type-btn active" data-type="json">📋 JSON</button>
-               <button class="type-btn" data-type="function">⚡ Function</button>
-            </div>
-            <div class="editor-container">
-               <textarea id="property-editor" spellcheck="false"></textarea>
-            </div>
-            <div class="editor-footer">
-               <div class="validation-message"></div>
-            </div>
+         <div class="editor-container">
+            <textarea id="property-editor" spellcheck="false"></textarea>
          </div>
-         <div class="modal-actions">
-            <button class="modal-btn cancel" id="modal-cancel">Cancel</button>
-            <button class="modal-btn save" id="modal-save">Save Changes</button>
+         <div class="editor-footer">
+            <div class="validation-message"></div>
          </div>
+      </div>
+      <div class="modal-actions">
+         <button type="button" class="modal-btn cancel" id="modal-cancel">Cancel</button>
+         <button type="button" class="modal-btn save" id="modal-save">Save Changes</button>
       </div>
    </div>
 </div>

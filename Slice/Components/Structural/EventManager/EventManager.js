@@ -191,6 +191,7 @@ export default class EventManager {
          'router:beforeChange': { description: 'Router is about to render a new route', payload: null },
          'router:change': { description: 'Router navigated to a new route', payload: null },
          'context:__created': { description: 'A context was created', payload: { name: 'string', state: 'object' } },
+         'context:__destroyed': { description: 'A context was destroyed', payload: { name: 'string' } },
          'translator:change': { description: 'The active locale changed', payload: { locale: 'string', previous: 'string' } },
       };
       for (const [name, def] of Object.entries(framework)) {

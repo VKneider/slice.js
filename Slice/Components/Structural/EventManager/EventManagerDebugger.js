@@ -10,6 +10,24 @@ export default class EventManagerDebugger extends HTMLElement {
       this.refreshInterval = null;
       this._autoRefreshTimer = null;
       this._lastHistoryLength = 0;
+      this._onMouseMove = null;
+      this._onMouseUp = null;
+   }
+
+   disconnectedCallback() {
+      this._stopAutoRefresh();
+      if (this.isOpen) {
+         this.isOpen = false;
+         slice.events?.stopRecording?.();
+      }
+      if (this._onMouseMove) {
+         document.removeEventListener('mousemove', this._onMouseMove);
+         this._onMouseMove = null;
+      }
+      if (this._onMouseUp) {
+         document.removeEventListener('mouseup', this._onMouseUp);
+         this._onMouseUp = null;
+      }
    }
 
    /**
@@ -47,10 +65,10 @@ export default class EventManagerDebugger extends HTMLElement {
     * @returns {void}
     */
    toggle() {
-      this.isOpen = !this.isOpen;
-      this.container.classList.toggle('active', this.isOpen);
       if (this.isOpen) {
-         this.renderList();
+         this.close();
+      } else {
+         this.open();
       }
    }
 
@@ -61,12 +79,10 @@ export default class EventManagerDebugger extends HTMLElement {
    open() {
       this.isOpen = true;
       this.container.classList.add('active');
-      this.activeTab = 'subscribers';
-      if (slice.events) {
-         slice.events.startRecording();
-      }
+      slice._bringDevPanelToFront?.(this.container);
+      slice.events?.startRecording?.();
       this._startAutoRefresh();
-      this.renderList();
+      this._renderActive();
    }
 
    /**
@@ -77,9 +93,7 @@ export default class EventManagerDebugger extends HTMLElement {
       this.isOpen = false;
       this.container.classList.remove('active');
       this._stopAutoRefresh();
-      if (slice.events) {
-         slice.events.stopRecording();
-      }
+      slice.events?.stopRecording?.();
    }
 
    _startAutoRefresh() {
@@ -111,6 +125,9 @@ export default class EventManagerDebugger extends HTMLElement {
    }
 
    bindEvents() {
+      this.container?.addEventListener('mousedown', () => {
+         slice._bringDevPanelToFront?.(this.container);
+      });
       this.refreshButton.addEventListener('click', () => this._renderActive());
       this.closeButton.addEventListener('click', () => this.close());
       this.filterInput.addEventListener('input', (event) => {
@@ -154,24 +171,27 @@ export default class EventManagerDebugger extends HTMLElement {
          this.header.style.cursor = 'grabbing';
       });
 
-      document.addEventListener('mousemove', (event) => {
+      this._onMouseMove = (event) => {
          if (!isDragging) return;
          const rect = this.container.getBoundingClientRect();
-         const maxX = window.innerWidth - rect.width;
-         const maxY = window.innerHeight - rect.height;
+         const maxX = Math.max(0, window.innerWidth - rect.width);
+         const maxY = Math.max(0, window.innerHeight - rect.height);
          const x = Math.min(Math.max(event.clientX - offset.x, 0), maxX);
          const y = Math.min(Math.max(event.clientY - offset.y, 0), maxY);
          this.container.style.left = `${x}px`;
          this.container.style.top = `${y}px`;
          this.container.style.right = 'auto';
          this.container.style.bottom = 'auto';
-      });
+      };
 
-      document.addEventListener('mouseup', () => {
+      this._onMouseUp = () => {
          if (!isDragging) return;
          isDragging = false;
          this.header.style.cursor = 'grab';
-      });
+      };
+
+      document.addEventListener('mousemove', this._onMouseMove);
+      document.addEventListener('mouseup', this._onMouseUp);
    }
 
    renderList() {
@@ -180,6 +200,13 @@ export default class EventManagerDebugger extends HTMLElement {
          this.countLabel.textContent = '0';
          return;
       }
+
+      const prevScroll = this.list.scrollTop;
+      const openEvents = new Set(
+         Array.from(this.list.querySelectorAll('details.event-row[open]'))
+            .map((el) => el.dataset.event)
+            .filter(Boolean)
+      );
 
       const items = [];
       slice.events.subscriptions.forEach((subs, eventName) => {
@@ -216,7 +243,7 @@ export default class EventManagerDebugger extends HTMLElement {
                   return `
                    <div class="subscriber-row">
                       <div class="subscriber-name">${this.escapeHtml(label)}</div>
-                      <div class="subscriber-meta">${entry.id}${onceBadge}</div>
+                      <div class="subscriber-meta">${this.escapeHtml(entry.id)}${onceBadge}</div>
                    </div>
                 `;
                }).join('');
@@ -230,8 +257,9 @@ export default class EventManagerDebugger extends HTMLElement {
                     `).join('')
                   : '<div class="empty">No emitters recorded</div>';
 
+               const isOpen = openEvents.has(item.eventName) ? ' open' : '';
                return `
-                <details class="event-row">
+                <details class="event-row" data-event="${this.escapeHtml(item.eventName)}"${isOpen}>
                    <summary>
                       <div class="event-name">${this.escapeHtml(item.eventName)}</div>
                       <div class="event-metrics">
@@ -251,6 +279,7 @@ export default class EventManagerDebugger extends HTMLElement {
              `;
             }).join('')
           : '<div class="empty">No events</div>';
+      this.list.scrollTop = prevScroll;
    }
 
    /**
@@ -285,6 +314,18 @@ export default class EventManagerDebugger extends HTMLElement {
          this.countLabel.textContent = '0';
          return;
       }
+
+      const prevScroll = this.list.scrollTop;
+      const openEvents = new Set(
+         Array.from(this.list.querySelectorAll('details.event-row[open]'))
+            .map((el) => el.dataset.event)
+            .filter(Boolean)
+      );
+      const closedNamespaces = new Set(
+         Array.from(this.list.querySelectorAll('details.ns-group:not([open])'))
+            .map((el) => el.dataset.ns)
+            .filter(Boolean)
+      );
 
       const registry = slice.events.registry instanceof Map ? slice.events.registry : new Map();
       const undeclared = slice.events.undeclared instanceof Set ? slice.events.undeclared : new Set();
@@ -346,8 +387,9 @@ export default class EventManagerDebugger extends HTMLElement {
                </div>`
             : '';
 
+         const isOpen = openEvents.has(item.eventName) ? ' open' : '';
          return `
-            <details class="event-row">
+            <details class="event-row" data-event="${this.escapeHtml(item.eventName)}"${isOpen}>
                <summary>
                   <div class="event-name">${this.escapeHtml(item.eventName)}</div>
                   <div class="event-metrics">
@@ -368,8 +410,9 @@ export default class EventManagerDebugger extends HTMLElement {
       const declaredHtml = sortedNamespaces.map((ns) => {
          const list = groups.get(ns).sort((a, b) => a.eventName.localeCompare(b.eventName));
          const rows = list.map(eventRowHtml).join('');
+         const nsOpen = closedNamespaces.has(ns) ? '' : ' open';
          return `
-            <details class="ns-group" open>
+            <details class="ns-group" data-ns="${this.escapeHtml(ns)}"${nsOpen}>
                <summary class="ns-summary">
                   <span class="ns-name">${this.escapeHtml(ns)}</span>
                   <span class="ns-count">${list.length}</span>
@@ -398,6 +441,7 @@ export default class EventManagerDebugger extends HTMLElement {
 
       this.list.innerHTML =
          (declaredHtml || (drift.length ? '' : '<div class="empty">No matching events</div>')) + driftHtml + dynamicHtml;
+      this.list.scrollTop = prevScroll;
    }
 
    /**
@@ -438,6 +482,7 @@ export default class EventManagerDebugger extends HTMLElement {
          return;
       }
 
+      const prevScroll = this.list.scrollTop;
       const now = Date.now();
       this.list.innerHTML = [...filtered].reverse().map((entry) => {
          const diff = now - entry.timestamp;
@@ -457,6 +502,7 @@ export default class EventManagerDebugger extends HTMLElement {
             </div>
          `;
       }).join('');
+      this.list.scrollTop = prevScroll;
    }
 
    escapeHtml(value) {
@@ -503,11 +549,11 @@ export default class EventManagerDebugger extends HTMLElement {
     :root, falling back to the original hardcoded value if absent. */
 slice-eventmanager-debugger {
     --si-accent: var(--primary-color, #6ee7ff);
-    --si-accent-rgb: var(--primary-color-rgb, 110, 231, 255);
-    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.86));
-    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.035));
-    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.06));
-    --si-border: var(--medium-color, rgba(255, 255, 255, 0.09));
+    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.92));
+    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.07));
+    --si-inset: color-mix(in srgb, var(--si-border) 16%, var(--si-surface));
+    --si-border: var(--medium-color, rgba(255, 255, 255, 0.12));
     --si-text: var(--font-primary-color, #e8eaf2);
     --si-dim: var(--font-secondary-color, #888fa6);
     --si-danger: var(--danger-color, #ff6b6b);
@@ -526,13 +572,13 @@ slice-eventmanager-debugger #events-debugger {
    border-radius: 14px;
    box-shadow:
       0 24px 60px -12px rgba(0, 0, 0, 0.55),
-      0 0 0 1px rgba(0, 0, 0, 0.2),
-      0 0 38px -18px rgba(var(--si-accent-rgb), 0.55);
+      0 0 0 1px rgba(0, 0, 0, 0.15),
+      0 0 38px -18px color-mix(in srgb, var(--si-accent) 55%, transparent);
    -webkit-backdrop-filter: blur(22px) saturate(1.3);
    backdrop-filter: blur(22px) saturate(1.3);
    display: none;
    flex-direction: column;
-   z-index: 10001;
+   z-index: 2147483500;
    overflow: hidden;
    color: var(--si-text);
    font-family: var(--si-mono);
@@ -561,12 +607,13 @@ slice-eventmanager-debugger #events-debugger::before {
 }
 
 slice-eventmanager-debugger .events-header {
+   flex-shrink: 0;
    display: flex;
    justify-content: space-between;
    align-items: center;
    padding: 12px 14px;
    background:
-      radial-gradient(120% 140% at 0% 0%, rgba(var(--si-accent-rgb), 0.10), transparent 60%),
+      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--si-accent) 12%, transparent), transparent 60%),
       var(--si-raised);
    border-bottom: 1px solid var(--si-border);
    user-select: none;
@@ -582,9 +629,9 @@ slice-eventmanager-debugger .status-dot {
 }
 
 @keyframes si-pulse-ev {
-   0%   { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0.55); }
-   70%  { box-shadow: 0 0 0 7px rgba(var(--si-accent-rgb), 0); }
-   100% { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0); }
+   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--si-accent) 55%, transparent); }
+   70%  { box-shadow: 0 0 0 7px color-mix(in srgb, var(--si-accent) 0%, transparent); }
+   100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--si-accent) 0%, transparent); }
 }
 
 slice-eventmanager-debugger .glyph { color: var(--si-accent); font-size: 12px; opacity: 0.9; }
@@ -600,6 +647,7 @@ slice-eventmanager-debugger .actions { display: flex; gap: 6px; }
 
 slice-eventmanager-debugger .btn {
    width: 26px; height: 26px;
+   padding: 0;
    display: flex; align-items: center; justify-content: center;
    border-radius: 7px;
    border: 1px solid var(--si-border);
@@ -613,12 +661,13 @@ slice-eventmanager-debugger .btn {
 slice-eventmanager-debugger .btn:hover {
    color: var(--si-text);
    background: var(--si-raised-2);
-   border-color: rgba(var(--si-accent-rgb), 0.5);
+   border-color: color-mix(in srgb, var(--si-accent) 50%, transparent);
 }
 slice-eventmanager-debugger .btn:active { transform: scale(0.92); }
 slice-eventmanager-debugger #events-refresh:hover { color: var(--si-accent); }
 
 slice-eventmanager-debugger .events-tabs {
+   flex-shrink: 0;
    display: flex;
    gap: 0;
    padding: 0 12px;
@@ -644,6 +693,7 @@ slice-eventmanager-debugger .tab-btn.active {
 }
 
 slice-eventmanager-debugger .events-toolbar {
+   flex-shrink: 0;
    display: flex;
    gap: 10px;
    align-items: center;
@@ -667,19 +717,23 @@ slice-eventmanager-debugger .events-toolbar input {
 slice-eventmanager-debugger .events-toolbar input::placeholder { color: var(--si-dim); }
 slice-eventmanager-debugger .events-toolbar input:focus {
    outline: none;
-   border-color: rgba(var(--si-accent-rgb), 0.6);
-   box-shadow: 0 0 0 3px rgba(var(--si-accent-rgb), 0.12);
+   border-color: color-mix(in srgb, var(--si-accent) 60%, transparent);
+   box-shadow: 0 0 0 3px color-mix(in srgb, var(--si-accent) 14%, transparent);
 }
 
 slice-eventmanager-debugger .events-toolbar .count { font-size: 11px; color: var(--si-dim); min-width: 22px; text-align: center; }
 slice-eventmanager-debugger .events-toolbar .count span { color: var(--si-accent); font-weight: 600; }
 
 slice-eventmanager-debugger .events-list {
+   flex: 1;
+   min-height: 0;
    padding: 10px 12px 12px;
-   overflow: auto;
+   overflow-y: auto;
+   overflow-x: hidden;
    display: flex;
    flex-direction: column;
    gap: 7px;
+   user-select: text;
 }
 slice-eventmanager-debugger .events-list::-webkit-scrollbar { width: 8px; }
 slice-eventmanager-debugger .events-list::-webkit-scrollbar-thumb {
@@ -688,9 +742,10 @@ slice-eventmanager-debugger .events-list::-webkit-scrollbar-thumb {
    border: 2px solid transparent;
    background-clip: padding-box;
 }
-slice-eventmanager-debugger .events-list::-webkit-scrollbar-thumb:hover { background: rgba(var(--si-accent-rgb), 0.4); background-clip: padding-box; }
+slice-eventmanager-debugger .events-list::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--si-accent) 40%, transparent); background-clip: padding-box; }
 
 slice-eventmanager-debugger .event-row {
+   flex-shrink: 0;
    display: block;
    padding: 9px 11px;
    background: var(--si-raised);
@@ -705,22 +760,25 @@ slice-eventmanager-debugger .event-row summary {
    display: flex;
    align-items: center;
    justify-content: space-between;
-   gap: 10px;
+   gap: 8px;
    cursor: pointer;
    list-style: none;
+   user-select: none;
 }
 slice-eventmanager-debugger .event-row summary::-webkit-details-marker { display: none; }
 slice-eventmanager-debugger .event-row summary::after {
    content: '›';
-   margin-left: auto;
    color: var(--si-dim);
    font-size: 15px;
    line-height: 1;
+   flex-shrink: 0;
    transition: transform 0.2s ease, color 0.2s ease;
 }
 slice-eventmanager-debugger .event-row[open] summary::after { transform: rotate(90deg); color: var(--si-accent); }
 
 slice-eventmanager-debugger .event-name {
+   flex: 1;
+   min-width: 0;
    font-family: var(--si-mono);
    font-size: 12px;
    color: var(--si-text);
@@ -730,6 +788,7 @@ slice-eventmanager-debugger .event-name {
 }
 
 slice-eventmanager-debugger .event-metrics {
+   flex-shrink: 0;
    display: flex;
    align-items: center;
    gap: 6px;
@@ -738,8 +797,8 @@ slice-eventmanager-debugger .emit-count {
    font-weight: 600;
    font-size: 10px;
    color: var(--si-success);
-   background: rgba(70, 211, 154, 0.12);
-   border: 1px solid rgba(70, 211, 154, 0.25);
+   background: color-mix(in srgb, var(--si-success) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-success) 30%, transparent);
    padding: 1px 6px;
    border-radius: 999px;
    white-space: nowrap;
@@ -748,14 +807,15 @@ slice-eventmanager-debugger .event-count {
    font-weight: 600;
    font-size: 11px;
    color: var(--si-accent);
-   background: rgba(var(--si-accent-rgb), 0.12);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.25);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 30%, transparent);
    padding: 1px 8px;
    border-radius: 999px;
    min-width: 22px;
    text-align: center;
 }
 slice-eventmanager-debugger .history-row {
+   flex-shrink: 0;
    display: flex;
    justify-content: space-between;
    align-items: center;
@@ -799,7 +859,7 @@ slice-eventmanager-debugger .subscriber-row {
    gap: 10px;
    padding: 6px 9px;
    border-radius: 7px;
-   background: rgba(0, 0, 0, 0.22);
+   background: var(--si-inset);
    border: 1px solid var(--si-border);
 }
 
@@ -823,9 +883,9 @@ slice-eventmanager-debugger .subscriber-meta {
 slice-eventmanager-debugger .badge {
    padding: 1px 6px;
    border-radius: 999px;
-   background: rgba(var(--si-accent-rgb), 0.16);
+   background: color-mix(in srgb, var(--si-accent) 16%, transparent);
    color: var(--si-accent);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.3);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 32%, transparent);
    font-size: 9px;
    letter-spacing: 0.06em;
    text-transform: uppercase;
@@ -841,7 +901,7 @@ slice-eventmanager-debugger .empty {
 slice-eventmanager-debugger .empty code {
    font-family: var(--si-mono);
    color: var(--si-accent);
-   background: rgba(var(--si-accent-rgb), 0.1);
+   background: color-mix(in srgb, var(--si-accent) 12%, transparent);
    padding: 1px 5px;
    border-radius: 5px;
 }
@@ -858,7 +918,7 @@ slice-eventmanager-debugger .registry-payload {
    color: var(--si-text);
    padding: 6px 9px;
    border-radius: 7px;
-   background: rgba(0, 0, 0, 0.22);
+   background: var(--si-inset);
    border: 1px solid var(--si-border);
    word-break: break-word;
 }
@@ -867,14 +927,14 @@ slice-eventmanager-debugger .payload-key {
    margin-right: 6px;
 }
 slice-eventmanager-debugger .badge-idle {
-   background: rgba(136, 143, 166, 0.14);
+   background: color-mix(in srgb, var(--si-dim) 14%, transparent);
    color: var(--si-dim);
    border: 1px solid var(--si-border);
 }
 slice-eventmanager-debugger .badge-drift {
-   background: rgba(255, 107, 107, 0.14);
+   background: color-mix(in srgb, var(--si-danger) 14%, transparent);
    color: var(--si-danger);
-   border: 1px solid rgba(255, 107, 107, 0.3);
+   border: 1px solid color-mix(in srgb, var(--si-danger) 30%, transparent);
 }
 slice-eventmanager-debugger .registry-drift-title {
    margin-top: 4px;
@@ -882,11 +942,11 @@ slice-eventmanager-debugger .registry-drift-title {
    letter-spacing: 0.1em;
    text-transform: uppercase;
    color: var(--si-danger);
-   opacity: 0.85;
+   opacity: 0.9;
 }
-slice-eventmanager-debugger .drift-row { border-left-color: rgba(255, 107, 107, 0.4); }
+slice-eventmanager-debugger .drift-row { border-left-color: color-mix(in srgb, var(--si-danger) 45%, transparent); }
 
-slice-eventmanager-debugger .ns-group { display: block; }
+slice-eventmanager-debugger .ns-group { flex-shrink: 0; display: block; }
 slice-eventmanager-debugger .ns-group + .ns-group { margin-top: 4px; }
 slice-eventmanager-debugger .ns-summary {
    display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none;
@@ -958,8 +1018,8 @@ slice-eventmanager-debugger .graph-tag {
    font-weight: 600;
    letter-spacing: 0.04em;
    color: var(--si-accent);
-   background: rgba(var(--si-accent-rgb), 0.12);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.25);
+   background: color-mix(in srgb, var(--si-accent) 14%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 30%, transparent);
    border-radius: 999px;
    padding: 0 5px;
 }
@@ -969,7 +1029,7 @@ slice-eventmanager-debugger .graph-site {
    color: var(--si-text);
    padding: 3px 8px;
    border-radius: 6px;
-   background: rgba(0, 0, 0, 0.2);
+   background: var(--si-inset);
    border: 1px solid var(--si-border);
    word-break: break-word;
 }

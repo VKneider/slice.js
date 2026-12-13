@@ -323,6 +323,10 @@ export default class ContextManager {
 
       this.contexts.delete(name);
 
+      if (slice.events?.emit) {
+         slice.events.emit('context:__destroyed', { name });
+      }
+
       slice.logger.logInfo('ContextManager', `Contexto "${name}" eliminado`);
 
       return true;

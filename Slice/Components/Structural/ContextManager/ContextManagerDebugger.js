@@ -8,6 +8,7 @@ export default class ContextManagerDebugger extends HTMLElement {
       this.filterText = '';
       this._contextSubscriptions = new Map();
       this._debounceTimer = null;
+      this._dragCleanup = null;
    }
 
    /**
@@ -29,12 +30,7 @@ export default class ContextManagerDebugger extends HTMLElement {
     * @returns {void}
     */
    toggle() {
-      this.isOpen = !this.isOpen;
-      this.container.classList.toggle('active', this.isOpen);
-      if (this.isOpen) {
-         this._subscribeToAllContexts();
-         this.renderList();
-      }
+      this.isOpen ? this.close() : this.open();
    }
 
    /**
@@ -44,6 +40,7 @@ export default class ContextManagerDebugger extends HTMLElement {
    open() {
       this.isOpen = true;
       this.container.classList.add('active');
+      slice._bringDevPanelToFront?.(this.container);
       this._subscribeToAllContexts();
       this.renderList();
    }
@@ -59,21 +56,33 @@ export default class ContextManagerDebugger extends HTMLElement {
 
    disconnectedCallback() {
       this._unsubscribeAll();
+      if (this._debounceTimer) {
+         clearTimeout(this._debounceTimer);
+         this._debounceTimer = null;
+      }
+      if (this._dragCleanup) {
+         this._dragCleanup();
+         this._dragCleanup = null;
+      }
    }
 
    _unsubscribeAll() {
       for (const [name, id] of this._contextSubscriptions) {
-         slice.events.unsubscribe(`context:${name}`, id);
+         slice.events?.unsubscribe?.(`context:${name}`, id);
       }
       this._contextSubscriptions.clear();
       if (this._createdSub) {
-         slice.events.unsubscribe('context:__created', this._createdSub);
+         slice.events?.unsubscribe?.('context:__created', this._createdSub);
          this._createdSub = null;
+      }
+      if (this._destroyedSub) {
+         slice.events?.unsubscribe?.('context:__destroyed', this._destroyedSub);
+         this._destroyedSub = null;
       }
    }
 
    _subscribeToAllContexts() {
-      if (!slice?.context?.contexts) return;
+      if (!slice?.context?.contexts || typeof slice.events?.subscribe !== 'function') return;
       slice.context.contexts.forEach((value, name) => {
          if (this._contextSubscriptions.has(name)) return;
          const id = slice.events.subscribe(`context:${name}`, () => this._scheduleRender());
@@ -81,9 +90,19 @@ export default class ContextManagerDebugger extends HTMLElement {
       });
       if (!this._createdSub) {
          this._createdSub = slice.events.subscribe('context:__created', ({ name }) => {
-            if (!this._contextSubscriptions.has(name)) {
+            if (name && !this._contextSubscriptions.has(name)) {
                const id = slice.events.subscribe(`context:${name}`, () => this._scheduleRender());
                this._contextSubscriptions.set(name, id);
+            }
+            this._scheduleRender();
+         });
+      }
+      if (!this._destroyedSub) {
+         this._destroyedSub = slice.events.subscribe('context:__destroyed', ({ name }) => {
+            const subId = this._contextSubscriptions.get(name);
+            if (subId) {
+               slice.events?.unsubscribe?.(`context:${name}`, subId);
+               this._contextSubscriptions.delete(name);
             }
             this._scheduleRender();
          });
@@ -108,6 +127,9 @@ export default class ContextManagerDebugger extends HTMLElement {
    }
 
    bindEvents() {
+      this.container.addEventListener('mousedown', () => {
+         slice._bringDevPanelToFront?.(this.container);
+      });
       this.refreshButton.addEventListener('click', () => this.renderList());
       this.closeButton.addEventListener('click', () => this.close());
       this.filterInput.addEventListener('input', (event) => {
@@ -124,32 +146,41 @@ export default class ContextManagerDebugger extends HTMLElement {
 
       this.header.style.cursor = 'grab';
 
-      this.header.addEventListener('mousedown', (event) => {
+      const onDown = (event) => {
          if (event.target.closest('.btn')) return;
          isDragging = true;
          offset.x = event.clientX - this.container.getBoundingClientRect().left;
          offset.y = event.clientY - this.container.getBoundingClientRect().top;
          this.header.style.cursor = 'grabbing';
-      });
+      };
 
-      document.addEventListener('mousemove', (event) => {
+      const onMove = (event) => {
          if (!isDragging) return;
          const rect = this.container.getBoundingClientRect();
-         const maxX = window.innerWidth - rect.width;
-         const maxY = window.innerHeight - rect.height;
+         const maxX = Math.max(0, window.innerWidth - rect.width);
+         const maxY = Math.max(0, window.innerHeight - rect.height);
          const x = Math.min(Math.max(event.clientX - offset.x, 0), maxX);
          const y = Math.min(Math.max(event.clientY - offset.y, 0), maxY);
          this.container.style.left = `${x}px`;
          this.container.style.top = `${y}px`;
          this.container.style.right = 'auto';
          this.container.style.bottom = 'auto';
-      });
+      };
 
-      document.addEventListener('mouseup', () => {
+      const onUp = () => {
          if (!isDragging) return;
          isDragging = false;
          this.header.style.cursor = 'grab';
-      });
+      };
+
+      this.header.addEventListener('mousedown', onDown);
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      this._dragCleanup = () => {
+         this.header.removeEventListener('mousedown', onDown);
+         document.removeEventListener('mousemove', onMove);
+         document.removeEventListener('mouseup', onUp);
+      };
    }
 
    renderList() {
@@ -159,13 +190,15 @@ export default class ContextManagerDebugger extends HTMLElement {
          return;
       }
 
+      const prevScrollTop = this.list.scrollTop;
       const items = [];
       slice.context.contexts.forEach((value, name) => {
          if (this.filterText && !name.toLowerCase().includes(this.filterText)) {
             return;
          }
-         const keys = value?.state ? Object.keys(value.state).length : 0;
-         items.push({ name, keys, state: value?.state || {} });
+         const st = value?.state;
+         const keys = st && typeof st === 'object' ? Object.keys(st).length : 0;
+         items.push({ name, keys, state: st });
       });
 
       items.sort((a, b) => a.name.localeCompare(b.name));
@@ -174,11 +207,16 @@ export default class ContextManagerDebugger extends HTMLElement {
       this.list.innerHTML = items.length
          ? items.map((item) => {
               let preview;
-              try { preview = JSON.stringify(item.state, null, 2); } catch { preview = String(item.state); }
+              try {
+                 const serialized = JSON.stringify(item.state, null, 2);
+                 preview = serialized === undefined ? String(item.state) : serialized;
+              } catch {
+                 preview = String(item.state);
+              }
               return `
                <div class="context-row">
                   <div class="context-row-head">
-                     <div class="context-name">${item.name}</div>
+                     <div class="context-name">${this.escapeHtml(item.name)}</div>
                      <div class="context-keys">${item.keys} keys</div>
                   </div>
                   <pre class="context-preview">${this.escapeHtml(preview)}</pre>
@@ -186,10 +224,12 @@ export default class ContextManagerDebugger extends HTMLElement {
             `;
            }).join('')
          : '<div class="empty">No contexts</div>';
+
+      this.list.scrollTop = prevScrollTop;
    }
 
    escapeHtml(value) {
-      return value
+      return String(value ?? '')
          .replace(/&/g, '&amp;')
          .replace(/</g, '&lt;')
          .replace(/>/g, '&gt;')
@@ -228,11 +268,10 @@ export default class ContextManagerDebugger extends HTMLElement {
     :root, falling back to the original hardcoded value if absent. */
 slice-contextmanager-debugger {
     --si-accent: var(--primary-color, #6ee7ff);
-    --si-accent-rgb: var(--primary-color-rgb, 110, 231, 255);
-    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.86));
-    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.035));
-    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.06));
-    --si-border: var(--medium-color, rgba(255, 255, 255, 0.09));
+    --si-surface: var(--primary-background-color, rgba(17, 19, 28, 0.94));
+    --si-raised: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+    --si-raised-2: var(--tertiary-background-color, rgba(255, 255, 255, 0.07));
+    --si-border: var(--medium-color, rgba(255, 255, 255, 0.12));
     --si-text: var(--font-primary-color, #e8eaf2);
     --si-dim: var(--font-secondary-color, #888fa6);
     --si-danger: var(--danger-color, #ff6b6b);
@@ -250,14 +289,13 @@ slice-contextmanager-debugger #context-debugger {
    border: 1px solid var(--si-border);
    border-radius: 14px;
    box-shadow:
-      0 24px 60px -12px rgba(0, 0, 0, 0.55),
-      0 0 0 1px rgba(0, 0, 0, 0.2),
-      0 0 38px -18px rgba(var(--si-accent-rgb), 0.55);
+      0 24px 60px -12px rgba(0, 0, 0, 0.45),
+      0 0 38px -18px color-mix(in srgb, var(--si-accent) 45%, transparent);
    -webkit-backdrop-filter: blur(22px) saturate(1.3);
    backdrop-filter: blur(22px) saturate(1.3);
    display: none;
    flex-direction: column;
-   z-index: 10001;
+   z-index: 2147483500;
    overflow: hidden;
    color: var(--si-text);
    font-family: var(--si-mono);
@@ -286,12 +324,13 @@ slice-contextmanager-debugger #context-debugger::before {
 }
 
 slice-contextmanager-debugger #context-debugger > .context-header {
+   flex-shrink: 0;
    display: flex;
    justify-content: space-between;
    align-items: center;
    padding: 12px 14px;
    background:
-      radial-gradient(120% 140% at 0% 0%, rgba(var(--si-accent-rgb), 0.10), transparent 60%),
+      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--si-accent) 12%, transparent), transparent 60%),
       var(--si-raised);
    border-bottom: 1px solid var(--si-border);
    user-select: none;
@@ -307,9 +346,9 @@ slice-contextmanager-debugger .status-dot {
 }
 
 @keyframes si-pulse-ctx {
-   0%   { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0.55); }
-   70%  { box-shadow: 0 0 0 7px rgba(var(--si-accent-rgb), 0); }
-   100% { box-shadow: 0 0 0 0 rgba(var(--si-accent-rgb), 0); }
+   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--si-accent) 55%, transparent); }
+   70%  { box-shadow: 0 0 0 7px transparent; }
+   100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 slice-contextmanager-debugger .glyph { color: var(--si-accent); font-size: 12px; opacity: 0.9; }
@@ -324,7 +363,7 @@ slice-contextmanager-debugger .title {
 slice-contextmanager-debugger .actions { display: flex; gap: 6px; }
 
 slice-contextmanager-debugger .btn {
-   width: 26px; height: 26px;
+   width: 26px; height: 26px; padding: 0; margin: 0; font-family: inherit;
    display: flex; align-items: center; justify-content: center;
    border-radius: 7px;
    border: 1px solid var(--si-border);
@@ -338,12 +377,13 @@ slice-contextmanager-debugger .btn {
 slice-contextmanager-debugger .btn:hover {
    color: var(--si-text);
    background: var(--si-raised-2);
-   border-color: rgba(var(--si-accent-rgb), 0.5);
+   border-color: color-mix(in srgb, var(--si-accent) 50%, transparent);
 }
 slice-contextmanager-debugger .btn:active { transform: scale(0.92); }
 slice-contextmanager-debugger #context-refresh:hover { color: var(--si-accent); }
 
 slice-contextmanager-debugger .context-toolbar {
+   flex-shrink: 0;
    display: flex;
    gap: 10px;
    align-items: center;
@@ -367,14 +407,16 @@ slice-contextmanager-debugger .context-toolbar input {
 slice-contextmanager-debugger .context-toolbar input::placeholder { color: var(--si-dim); }
 slice-contextmanager-debugger .context-toolbar input:focus {
    outline: none;
-   border-color: rgba(var(--si-accent-rgb), 0.6);
-   box-shadow: 0 0 0 3px rgba(var(--si-accent-rgb), 0.12);
+   border-color: color-mix(in srgb, var(--si-accent) 60%, transparent);
+   box-shadow: 0 0 0 3px color-mix(in srgb, var(--si-accent) 14%, transparent);
 }
 
 slice-contextmanager-debugger .context-toolbar .count { font-size: 11px; color: var(--si-dim); min-width: 22px; text-align: center; }
 slice-contextmanager-debugger .context-toolbar .count span { color: var(--si-accent); font-weight: 600; }
 
 slice-contextmanager-debugger .context-list {
+   flex: 1;
+   min-height: 0;
    padding: 10px 12px 12px;
    overflow: auto;
    display: flex;
@@ -383,14 +425,15 @@ slice-contextmanager-debugger .context-list {
 }
 slice-contextmanager-debugger .context-list::-webkit-scrollbar { width: 8px; }
 slice-contextmanager-debugger .context-list::-webkit-scrollbar-thumb {
-   background: var(--si-raised-2);
+   background: color-mix(in srgb, var(--si-border) 55%, transparent);
    border-radius: 8px;
    border: 2px solid transparent;
    background-clip: padding-box;
 }
-slice-contextmanager-debugger .context-list::-webkit-scrollbar-thumb:hover { background: rgba(var(--si-accent-rgb), 0.4); background-clip: padding-box; }
+slice-contextmanager-debugger .context-list::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--si-accent) 45%, transparent); background-clip: padding-box; }
 
 slice-contextmanager-debugger .context-row {
+   flex-shrink: 0;
    border: 1px solid var(--si-border);
    border-left: 2px solid transparent;
    border-radius: 10px;
@@ -415,33 +458,39 @@ slice-contextmanager-debugger .context-name {
    font-size: 12.5px;
    color: var(--si-text);
    font-family: var(--si-mono);
+   min-width: 0;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
 }
 
 slice-contextmanager-debugger .context-keys {
+   flex-shrink: 0;
    font-size: 10px;
    letter-spacing: 0.04em;
    text-transform: uppercase;
    color: var(--si-accent);
-   background: rgba(var(--si-accent-rgb), 0.12);
-   border: 1px solid rgba(var(--si-accent-rgb), 0.25);
+   background: color-mix(in srgb, var(--si-accent) 12%, transparent);
+   border: 1px solid color-mix(in srgb, var(--si-accent) 28%, transparent);
    padding: 1px 8px;
    border-radius: 999px;
    white-space: nowrap;
 }
 
 slice-contextmanager-debugger .context-preview {
-   background: rgba(0, 0, 0, 0.3);
+   background: color-mix(in srgb, var(--si-border) 16%, var(--si-surface));
    border-radius: 8px;
    padding: 10px;
-   border: 1px solid var(--si-border);
+   border: 1px solid color-mix(in srgb, var(--si-border) 60%, transparent);
    max-height: 200px;
    overflow: auto;
    font-size: 11px;
    line-height: 1.55;
    font-family: var(--si-mono);
-   color: #c5cad8;
+   color: var(--si-text);
    white-space: pre;
    margin: 0;
+   user-select: text;
 }
 slice-contextmanager-debugger .context-preview::-webkit-scrollbar { width: 8px; height: 8px; }
 slice-contextmanager-debugger .context-preview::-webkit-scrollbar-thumb {
