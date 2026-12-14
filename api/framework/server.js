@@ -843,6 +843,12 @@ export function createSliceServer(options = {}) {
   });
 
   app.use('/bundles/', express.static(path.join(projectRoot, folderDeployed, 'bundles')));
+  // Missing bundle artifacts (e.g. /bundles/bundle.config.json in dev mode) must
+  // return 404 instead of falling through to the SPA HTML shell with 200 OK.
+  app.use('/bundles/', (req, res) => {
+    debugLog(`Bundle asset not found: ${req.path}`);
+    res.type('text/plain').status(404).send('Bundle asset not found');
+  });
 
   // Servir framework Slice.js (solo development)
   if (runMode === 'development') {
@@ -959,10 +965,13 @@ export function createSliceServer(options = {}) {
       const configPath = path.join(projectRoot, folderDeployed, 'sliceConfig.json');
       serveStaticFile(req, res, configPath, 'application/json; charset=utf-8', 'sliceConfig.json');
     });
-    app.use('/bundles/', express.static(path.join(projectRoot, folderDeployed, 'bundles')));
     // Legacy mirror used by older assets: only the bundle folder, never the whole
     // dist tree (Components, declarations, source maps, config).
     app.use('/dist/bundles/', express.static(path.join(projectRoot, folderDeployed, 'bundles')));
+    app.use('/dist/bundles/', (req, res) => {
+      debugLog(`Legacy bundle asset not found: ${req.path}`);
+      res.type('text/plain').status(404).send('Bundle asset not found');
+    });
   }
 
   // Translator dictionaries (`translator.path`, `/locales` by default): app data copied

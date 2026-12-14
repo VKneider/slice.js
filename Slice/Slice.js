@@ -501,34 +501,50 @@ async function loadPublicEnv() {
 }
 
 async function init() {
-   const sliceConfig = await loadConfig();
+   // 1. Load sliceConfig and public env in parallel — both are independent.
+   // Knowing envMode === 'development' upfront lets us skip fetching
+   // /bundles/bundle.config.json in dev mode (avoiding wasted requests and
+   // noisy browser console errors).
+   const [sliceConfig, envResult] = await Promise.all([
+      loadConfig(),
+      loadPublicEnv()
+   ]);
    if (!sliceConfig) {
       console.error('%c\u26A0\uFE0F Error loading Slice configuration', 'color: red; font-size: 20px;');
       alert('Error loading Slice configuration');
       throw new Error('Slice initialization failed: unable to load sliceConfig.json');
    }
 
-    // 1+2. Load the public env and bundle config in parallel — both are independent.
-    // The env import is the build artifact; the fetch is the dev/older-build fallback.
-    let frameworkClasses = null;
-    const [envResult, configResult] = await Promise.all([
-      loadPublicEnv(),
-      fetch('/bundles/bundle.config.json', { cache: 'no-store' })
-        .then(r => r.ok ? r.json() : null)
-        .catch(error => { console.error('[Slice.js] Error fetching bundle.config.json:', error); return null; })
-    ]);
-    const envMode = envResult?.mode ?? null;
-    const bundleConfigJson = configResult;
+   let frameworkClasses = null;
+   const envMode = envResult?.mode ?? null;
 
-     // 3. Determine canonical mode: env endpoint takes precedence, then bundle config
-     let resolvedMode;
-     if (envMode) {
-       resolvedMode = envMode;
-     } else if (bundleConfigJson?.production) {
-       resolvedMode = 'production';
-     } else {
-       resolvedMode = 'development';
-     }
+   // 2. Only fetch bundle.config.json when not explicitly in development mode.
+   // Also guard against SPA HTML fallbacks returning 200 text/html so missing
+   // bundle manifests never trigger a spurious SyntaxError in the console.
+   let bundleConfigJson = null;
+   if (envMode !== 'development') {
+      bundleConfigJson = await fetch('/bundles/bundle.config.json', { cache: 'no-store' })
+         .then((r) => {
+            if (!r.ok) return null;
+            const contentType = r.headers?.get?.('content-type') || '';
+            if (contentType && !contentType.includes('json')) return null;
+            return r.json();
+         })
+         .catch((error) => {
+            console.error('[Slice.js] Error fetching bundle.config.json:', error);
+            return null;
+         });
+   }
+
+   // 3. Determine canonical mode: env endpoint takes precedence, then bundle config
+   let resolvedMode;
+   if (envMode) {
+      resolvedMode = envMode;
+   } else if (bundleConfigJson?.production) {
+      resolvedMode = 'production';
+   } else {
+      resolvedMode = 'development';
+   }
 
       // 4. Load framework classes.
      // In production the bundler generates slice-bundle.framework.js which

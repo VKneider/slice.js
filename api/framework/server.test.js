@@ -889,3 +889,22 @@ test('seo+translator: ${param} routes render per locale', async (t) => {
   assert.match(en, /<title>Product \| Acme<\/title>/);
   assert.match(en, /rel="canonical" href="https:\/\/acme.dev\/en\/producto\/42"/);
 });
+
+test('bundles: missing /bundles/bundle.config.json in development returns 404, not the SPA shell', async (t) => {
+  const { base } = await boot(t, 'development');
+
+  const response = await get(base, '/bundles/bundle.config.json');
+  assert.equal(response.status, 404);
+  assert.doesNotMatch(response.headers.get('content-type') || '', /text\/html/i);
+  assert.doesNotMatch(await response.text(), /<html/i);
+});
+
+test('bundles: missing /bundles/ and /dist/bundles/ assets in production return 404, not the SPA shell', async (t) => {
+  const { base } = await boot(t, 'production');
+
+  for (const pathname of ['/bundles/bundle.config.json', '/dist/bundles/bundle.config.json']) {
+    const response = await get(base, pathname);
+    assert.equal(response.status, 404, `${pathname} should return 404 when missing`);
+    assert.doesNotMatch(response.headers.get('content-type') || '', /text\/html/i);
+  }
+});
