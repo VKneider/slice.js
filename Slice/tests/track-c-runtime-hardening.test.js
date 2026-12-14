@@ -542,6 +542,24 @@ test('Slice._build rolls back registration when init() throws and does not mutat
       const second = await instance._build('FlakyService', callerProps);
       assert.ok(second instanceof FlakyService);
       assert.equal(controller.activeComponents.get('flaky-1'), second);
+
+      // Building a Visual component in production when debuggerConfig.enabled is true
+      // but `this.debugger` is undefined (dev-only gated) must NOT throw.
+      instance.debuggerConfig = { enabled: true };
+      instance.debugger = undefined;
+      instance.paths.components.Visual = { path: '/Components/Visual', type: 'Visual' };
+      class SafeVisual {
+         constructor() {
+            this.tagName = 'SLICE-SAFE-VISUAL';
+            this.querySelectorAll = () => [];
+         }
+      }
+      controller.componentCategories.set('SafeVisual', 'Visual');
+      controller.classes.set('SafeVisual', SafeVisual);
+      controller.templates.set('SafeVisual', {});
+      controller.requestedStyles.add('SafeVisual');
+      const visual = await instance._build('SafeVisual', { sliceId: 'safe-visual-1' });
+      assert.ok(visual instanceof SafeVisual);
    } finally {
       globalThis.slice = originalSlice;
    }

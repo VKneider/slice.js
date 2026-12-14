@@ -342,7 +342,7 @@ export default class Slice {
 
          if (componentInstance.init) await componentInstance.init();
 
-         if (slice.debuggerConfig.enabled && isVisual) {
+         if (this.debuggerConfig?.enabled && isVisual && typeof this.debugger?.attachDebugMode === 'function') {
             this.debugger.attachDebugMode(componentInstance);
          }
 
