@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Router`: atomic `replaceChildren` swap on route transitions, consistent `params` forwarded on
+  revisits, `router:beforeChange` event, and sensible `Loading` defaults for routed views.
+
+### Fixed
+
+- Development mode no longer fetches `/bundles/bundle.config.json` (which only exists in production
+  builds), guards against HTML SPA-fallback responses when loading bundle config, and returns
+  `404 text/plain` for missing `/bundles/*` assets instead of `index.html`.
+- Guarded `debugger.attachDebugMode` when the debugger is gated off in production builds.
+- Hardened `Router` popstate and navigation guards, server security/CORS handling, `EventManager`,
+  `ContextManager`, `Controller`, and `ThemeManager`.
+- Hardened `Logger` and all 6 Structural DevTools panels for Light/Dark themes and runtime safety.
+
 ## [4.3.0] - 2026-11-16
 
 ### Security
